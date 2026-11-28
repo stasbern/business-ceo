@@ -2,6 +2,8 @@
 
 **Track the work:** the [checkpoint roadmap](ROADMAP.md) lists what's verified, what's next, and a buyer-facing test for each milestone.
 
+**Checkpoint 06 — [try a complete viewing](demo/README.md#try-a-complete-viewing):** get model-specific checks, save the reviewed preview without a second model call, take the checklist to a viewing, and download a mechanic handoff. Use the fictional Golf to test the entire saved inspection without an available model. Real guide evidence and fictional prices remain separately labeled.
+
 **Checkpoint 05 — [worth a visit?](demo/README.md#try-the-frozen-visit-verdicts):** choose a fictional listing in the workbench to see its daily-mode verdict, reason and dated comparable asking prices. Thin samples produce no price position. No AI or marketplace request is made by this panel.
 
 **Checkpoint 04 — [this car vs. general advice](demo/README.md):** listing previews now include German follow-up questions derived from gaps in the extraction. The separate viewing checklist can be read directly; using AI to find a quote in it is optional.
@@ -43,4 +45,4 @@ The [screening function](src/lib.rs) expects one price per distinct peer, exclud
 
 ## Next checkpoint
 
-**06: model-specific inspection checks.** Start with one owner-approved buying guide for a named model and generation. Each check must open its source passage; cars without coverage must return unknown. See the [roadmap](ROADMAP.md). Live marketplaces remain disabled.
+**07: from inspection answers to a negotiation worksheet.** Bundle sourced repair ranges, finding classes, budget and explainable price bands. Missing cost evidence stays unknown. See the [roadmap](ROADMAP.md); live marketplaces remain disabled.

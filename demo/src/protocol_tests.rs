@@ -20,7 +20,11 @@ async fn mock_chat(
     if text.contains("CONNECTION_FAILURE") {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let fields = json!({"facts":[{"field":"make","quote":"Skoda"},{"field":"price","quote":"999 EUR"},{"field":"km","quote":"123.000 km"},{"field":"unrecognized","quote":"Skoda"}]});
+    let fields = if text.contains("LISTING_GOLF_06") {
+        json!({"facts":[{"field":"make","quote":"VW"},{"field":"model","quote":"Golf VI"},{"field":"engine","quote":"1.6 TDI"},{"field":"year","quote":"2011"}]})
+    } else {
+        json!({"facts":[{"field":"make","quote":"Skoda"},{"field":"price","quote":"999 EUR"},{"field":"km","quote":"123.000 km"},{"field":"unrecognized","quote":"Skoda"}]})
+    };
     let (message, reason) = if body["tools"]
         .as_array()
         .is_some_and(|tools| !tools.is_empty())
@@ -106,6 +110,7 @@ impl Harness {
         });
         let guide = Guide::new(enc).await.unwrap();
         let base = serve(routes(App {
+            model_guides: Arc::new(model_guides::Catalog::load(None).unwrap()),
             #[cfg(feature = "saved-cars")]
             cars: None,
             agents,
@@ -295,6 +300,45 @@ async fn hybrid_mode_uses_real_embedding_http_for_documents_then_query() {
 }
 
 #[tokio::test]
+async fn scoped_preview_returns_cited_checks_but_never_turns_a_guide_into_a_vehicle_defect() {
+    let h = Harness::start("json", true).await;
+    for (listing, covered) in [
+        ("LISTING_GOLF_06 VW Golf VI 1.6 TDI, Baujahr 2011.", true),
+        ("LISTING_GOLF_06 VW Golf VI 1.6 TSI, Baujahr 2011.", false),
+        ("LISTING_GOLF_06 VW Golf, 1.6 TDI, Baujahr 2011.", false),
+        ("LISTING_GOLF_06 VW Golf VII 1.6 TDI, Baujahr 2011.", false),
+    ] {
+        let v = h.ok("/api/listing", json!({"text":listing})).await;
+        let g = &v["model_checks"];
+        if covered {
+            assert_eq!(g["label"], "sourced");
+            assert_eq!(g["checks"].as_array().unwrap().len(), 3);
+            assert!(
+                g["source"]["url"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("https://assets.adac.de/")
+            );
+            for check in g["checks"].as_array().unwrap() {
+                assert_eq!(check["page"], 1);
+                assert!(!check["term_de"].as_str().unwrap().is_empty());
+            }
+        } else {
+            assert_eq!(g["label"], "unknown");
+            assert!(g.get("checks").is_none());
+        }
+        for key in ["findings", "verdict", "repair_cost", "comparison"] {
+            assert!(v.get(key).is_none());
+        }
+    }
+    assert_eq!(
+        h.log.lock().unwrap().len(),
+        4,
+        "only one requested extraction per ad"
+    );
+}
+
+#[tokio::test]
 async fn frozen_cases_show_dated_source_evidence_and_withhold_thin_sample_ranges() {
     let h = Harness::start("json", true).await;
     let report: Value = h
@@ -332,6 +376,14 @@ async fn frozen_cases_show_dated_source_evidence_and_withhold_thin_sample_ranges
         ),
     ] {
         let c = cases.iter().find(|c| c["id"] == id).unwrap();
+        assert_eq!(
+            c["model_checks"]["label"],
+            if id == "golf-wien" {
+                "sourced"
+            } else {
+                "unknown"
+            }
+        );
         assert_eq!(c["verdict"], verdict);
         assert_eq!(c["asking_eur"], ask);
         assert_eq!(c["sample_size"], count);

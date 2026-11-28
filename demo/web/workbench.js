@@ -42,6 +42,26 @@ function sourceLink(title, path) {
   link.href = path; link.target = '_blank'; link.rel = 'noopener';
   return link;
 }
+function modelChecks(coverage) {
+  const section = node('section', ''); section.className = 'draft';
+  section.append(node('h3', 'Model-specific viewing checks'));
+  if (coverage?.label !== 'sourced') {
+    section.append(node('p', `Unknown — ${coverage?.reason || 'This inspection uses the original generic checklist.'}`));
+    return section;
+  }
+  section.append(node('strong', coverage.vehicle), node('small', 'A guide to this model, not a diagnosis of this car. Repair costs and reference media: unknown.'));
+  const list = node('ol', '');
+  for (const card of coverage.checks) {
+    const item = node('li', ''); item.append(node('strong', card.part), node('p', card.prompt));
+    const details = disclosure('Evidence and German check');
+    const german = node('p', card.prompt_de); german.lang = 'de';
+    details.append(german, node('p', `DE: “${card.term_de}” · EN: ${card.term_en}`),
+      sourceLink(`${coverage.source.title} · p. ${card.page} · sourced`, `${coverage.source.url}#page=${card.page}`),
+      node('small', `Source checked ${coverage.source.checked}`));
+    item.append(details); list.append(item);
+  }
+  section.append(list); return section;
+}
 function draftBlock(questions) {
   const section = node('section', ''); section.className = 'draft';
   section.append(node('h3', 'Questions for this seller'));
@@ -71,7 +91,15 @@ submit('extract', 'facts', async out => {
   fields.forEach((f,i) => (i < 3 ? list : rest).append(node('li', `${f.field}: ${f.quote || 'no usable quote'} · ${f.label}`)));
   more.append(rest);
   const source = disclosure('Source: submitted listing', 'source-box'); source.append(node('pre', text));
-  out.replaceChildren(node('h3','Listing facts'), list, more, source, draftBlock(result.seller_questions));
+  out.replaceChildren(node('h3','Listing facts'), list, more, source, modelChecks(result.model_checks), draftBlock(result.seller_questions));
+  if (result.preview_id) {
+    const form=node('form',''); form.dataset.previewId=result.preview_id;
+    const label=node('label','Buying mode for this preview'); label.htmlFor='preview-mode';
+    const mode=node('select',''); mode.id='preview-mode'; mode.name='mode'; mode.required=true;
+    for (const [name,val] of [['Choose a mode',''],['Daily','daily'],['Mod','mod']]) mode.add(new Option(name,val));
+    const save=node('button','Save this preview'); save.type='submit';
+    form.append(label,mode,' ',save,node('small','Keeps the eligible quotes and these guide checks without another AI call. Available for up to 15 minutes.'));out.append(form);
+  }
 });
 
 let topics = [];

@@ -2,6 +2,7 @@ mod ai;
 #[cfg(feature = "saved-cars")]
 mod cars;
 mod market_examples;
+mod model_guides;
 #[cfg(test)]
 mod protocol_tests;
 mod rag;
@@ -23,6 +24,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 struct App {
+    model_guides: Arc<model_guides::Catalog>,
     #[cfg(feature = "saved-cars")]
     cars: Option<cars::Store>,
     agents: Agents,
@@ -57,8 +59,17 @@ async fn listing(State(app): Shared, Json(input): Json<Listing>) -> Result<Json<
         agent_failure(&e, "Extraction failed. Check the endpoint, model ID, key, and extraction mode. No sample output was substituted.")
     })?;
     let seller_questions = seller::draft(&facts);
+    let model_checks = app.model_guides.lookup(&facts);
+    #[cfg(feature = "saved-cars")]
+    let preview_id = if let Some(store) = &app.cars {
+        Some(store.prepare_preview(&facts, &model_checks).await)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "saved-cars"))]
+    let preview_id: Option<String> = None;
     Ok(Json(
-        json!({"model":app.model,"facts":facts,"source":"submitted listing","seller_questions":seller_questions}),
+        json!({"model":app.model,"facts":facts,"source":"submitted listing","seller_questions":seller_questions,"model_checks":model_checks,"preview_id":preview_id}),
     ))
 }
 
@@ -258,6 +269,11 @@ async fn main() -> Result<()> {
     let guide = Guide::new(encoder)
         .await
         .context("Cannot initialize the bundled guide")?;
+    let model_guides = Arc::new(model_guides::Catalog::load(
+        setting("MODEL_GUIDE_FILE")
+            .as_deref()
+            .map(std::path::Path::new),
+    )?);
     #[cfg(feature = "saved-cars")]
     let cars = Some(
         cars::Store::open(
@@ -282,6 +298,7 @@ async fn main() -> Result<()> {
     axum::serve(
         listener,
         routes(App {
+            model_guides,
             #[cfg(feature = "saved-cars")]
             cars,
             agents,

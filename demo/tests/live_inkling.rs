@@ -28,7 +28,9 @@ async fn live_extraction_and_rag() -> Result<()> {
 
     // Vary the asking price so replaying a fixed demo extraction cannot pass.
     let euros = 4000 + SystemTime::now().duration_since(UNIX_EPOCH)?.subsec_nanos() % 6000;
-    let text = format!("Skoda Fabia. Preis: {euros} EUR. Standort Graz, Privatverkauf.");
+    let text = format!(
+        "VW Golf VI, 1.6 TDI, Baujahr 2011. Preis: {euros} EUR. Standort Graz, Privatverkauf."
+    );
     let reply: Value = client
         .post(format!("{base}/api/listing"))
         .json(&json!({"text":text}))
@@ -67,6 +69,28 @@ async fn live_extraction_and_rag() -> Result<()> {
             && !questions.iter().any(|q| q["field"] == "price"),
         "Draft should ask about missing mileage, not the quoted price"
     );
+    // Compare with the server's own fixture to support operator-supplied catalogs.
+    let examples: Value = client
+        .get(format!("{base}/api/examples"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let golf = examples["cases"]
+        .as_array()
+        .and_then(|cs| cs.iter().find(|c| c["id"] == "golf-wien"))
+        .context("Missing Golf fixture")?;
+    ensure!(
+        reply["model_checks"]["label"] == golf["model_checks"]["label"],
+        "Live extracted identity did not match the guide coverage of the same hand-annotated model"
+    );
+    if golf["model_checks"]["label"] == "sourced" {
+        ensure!(
+            reply["model_checks"] == golf["model_checks"],
+            "Live preview selected different guide evidence"
+        );
+    }
     let reply: Value = client.post(format!("{base}/api/ask")).json(&json!({"question":"Which service invoices should I ask the seller to show?","language":"en"})).send().await?.json().await?;
     ensure!(reply.get("error").is_none(), "Guide: {}", reply["error"]);
     let answer = &reply["answer"];

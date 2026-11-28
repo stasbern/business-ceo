@@ -9,6 +9,13 @@ fn frozen_inputs_have_distinct_vehicles_and_matching_listing_prices() {
     let mut ids = HashSet::new();
     for case in &SNAPSHOT {
         assert!(ids.insert(case.id));
+        for &(field, quote) in case.fact_quotes {
+            assert!(
+                !quote.is_empty() && case.listing_de.contains(quote),
+                "{}: {field}",
+                case.id
+            );
+        }
         assert!(
             case.listing_de
                 .contains(&format!("Preis: {} EUR.", case.asking_eur))

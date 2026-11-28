@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "guides": [{
+    "vehicle": "VW Golf VI diesel (2008–2012)",
+    "makes": ["VW", "Volkswagen"], "models": ["Golf VI", "Golf 6", "Golf Mk6"],
+    "engines": ["1.6 TDI", "2.0 TDI", "1,6 TDI", "2,0 TDI"], "first_year": 2008, "last_year": 2012,
+    "source": {
+      "title": "ADAC Gebrauchtwageninformation · VW Golf VI (2008–2012) Diesel",
+      "url": "https://assets.adac.de/image/upload/Autodatenbank/GWInfo/gw0174-vw-golf-vi-2008-2012-diesel-bericht.pdf",
+      "checked": "2026-11-28"
+    },
+    "checks": [
+      {"id":"model-suspension", "part":"Springs and dampers", "page":1, "term_de":"Feder-Dämpfer-Einheiten", "term_en":"spring/damper units", "prompt":"Ask for the last suspension inspection or repair record. If its condition is unclear, have a mechanic check the springs and dampers.", "prompt_de":"Bitten Sie um den letzten Prüf- oder Reparaturbeleg zum Fahrwerk. Lassen Sie Federn und Dämpfer bei Unklarheit von einer Werkstatt prüfen."},
+      {"id":"model-oil", "part":"Oil loss", "page":1, "term_de":"Ölverlust", "term_en":"oil loss", "prompt":"Ask whether oil loss was noted at the last inspection and whether there is a repair invoice. Let a mechanic establish the cause.", "prompt_de":"Wurde bei der letzten Prüfung Ölverlust vermerkt? Fragen Sie nach einem Reparaturbeleg; die Ursache kann eine Werkstatt klären."},
+      {"id":"model-corrosion", "part":"Corrosion", "page":1, "term_de":"teils herber Rostbefall", "term_en":"sometimes substantial corrosion", "prompt":"Ask for any documented corrosion findings or body repairs. Do not infer hidden rust from a photo; ask a mechanic to inspect it on a lift if unsure.", "prompt_de":"Fragen Sie nach dokumentierten Rostbefunden oder Karosseriereparaturen. Ein Foto schließt verdeckten Rost nicht aus; bei Unsicherheit auf der Hebebühne prüfen lassen."}
+    ]
+  }]
+}

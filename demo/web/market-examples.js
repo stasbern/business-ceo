@@ -47,6 +47,12 @@
     }
     price.append(sample, sourceLink('Source: frozen asking prices · sourced', c.source));
     grid.append(verdict, price);
-    result.replaceChildren(grid);
+    const prep = node('article',''); prep.append(modelChecks(c.model_checks));
+    configuration.then(config => {
+      if (!config.saved_cars) { prep.append(node('small','Use the saved-cars workbench task to take this example through an inspection.')); return; }
+      const start = node('button','Save example for inspection'); start.type='button'; start.dataset.inspectExample=c.id;
+      prep.append(start, node('small','Creates a fictional car in this local account. No AI or marketplace call.'));
+    }).catch(() => {});
+    result.replaceChildren(grid, prep);
   });
 })();

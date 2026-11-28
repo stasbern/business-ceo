@@ -28,8 +28,12 @@ impl Drop for Workbench {
 }
 impl Workbench {
     fn start(dir: &Path, provider: &str, owner: &str) -> Result<Self> {
+        Self::start_with_catalog(dir, provider, owner, "")
+    }
+    fn start_with_catalog(dir: &Path, provider: &str, owner: &str, catalog: &str) -> Result<Self> {
         let child = Command::new(env!("CARGO_BIN_EXE_car-agent-live"))
             .current_dir(dir)
+            .env("MODEL_GUIDE_FILE", catalog)
             .env("DEMO_CAR_DB", dir.join("cars.db"))
             .env("DEMO_PORT", "0")
             .env("DEMO_ACCOUNT", owner)
@@ -100,7 +104,31 @@ async fn restart_after_three_cards_survives_offline_and_is_scoped_to_account_and
     let http = Client::builder().timeout(Duration::from_secs(15)).build()?;
     let app = Workbench::start(dir.path(), &provider, "buyer-a")?;
     let data = json!({"text":"Skoda 2014, 123.000 km, 5750 EUR. Private address 123, seller@example.test.","mode":"daily"});
-    let view = post_ok(&http, &format!("{}/api/cars", app.base), data.clone()).await?;
+    let preview = post_ok(
+        &http,
+        &format!("{}/api/listing", app.base),
+        json!({"text":data["text"]}),
+    )
+    .await?;
+    let ticket = preview["preview_id"]
+        .as_str()
+        .context("missing preview ticket")?;
+    let ticket_url = format!("{}/api/cars/from-preview/{ticket}", app.base);
+    let view = post_ok(&http, &ticket_url, json!({"mode":"daily"})).await?;
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        1,
+        "saving a preview must not repeat extraction"
+    );
+    assert_eq!(view["car"]["model_checks"], preview["model_checks"]);
+    assert_eq!(
+        http.post(&ticket_url)
+            .json(&json!({"mode":"daily"}))
+            .send()
+            .await?
+            .status(),
+        410
+    );
     let id = view["car"]["id"].as_str().unwrap().to_owned();
     let url = app.car(&id);
     let other = post_ok(&http, &format!("{}/api/cars", app.base), data).await?;
@@ -112,6 +140,14 @@ async fn restart_after_three_cards_survives_offline_and_is_scoped_to_account_and
         json!({"make":"Skoda","year":"2014","price":"5750 EUR","km":"123.000 km"})
     );
     assert!(!view.to_string().contains("seller@example"));
+    let handoff = http
+        .get(format!("{}/api/cars/{id}/handoff", app.base))
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    assert!(!handoff.contains("seller@example") && !handoff.contains("Private address"));
     post_ok(&http, &url, json!({"kind":"visit","revision":0})).await?;
     let wrong = http
         .post(&url)
@@ -170,6 +206,16 @@ async fn restart_after_three_cards_survives_offline_and_is_scoped_to_account_and
         .await?;
     assert_eq!(after, before);
     assert_eq!(after["car"]["answers"].as_array().unwrap().len(), 3);
+    assert!(
+        after["professional_check"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("before payment")
+            || after["professional_check"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Before payment")
+    );
     let done = post_ok(
         &http,
         &url,
@@ -191,5 +237,100 @@ async fn restart_after_three_cards_survives_offline_and_is_scoped_to_account_and
     http.delete(&url).send().await?.error_for_status()?;
     assert_eq!(http.get(&url).send().await?.status(), 404);
     assert_eq!(http.get(&url2).send().await?.status(), 200);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn covered_inspection_and_export_survive_offline_restart_and_corpus_replacement() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let http = Client::builder().timeout(Duration::from_secs(12)).build()?;
+    let offline = "http://127.0.0.1:1/v1";
+    let first = Workbench::start(dir.path(), offline, "alice")?;
+    let v = post_ok(
+        &http,
+        &format!("{}/api/cars/from-example/golf-wien", first.base),
+        json!({}),
+    )
+    .await?;
+    let id = v["car"]["id"].as_str().unwrap().to_owned();
+    let url = first.car(&id);
+    assert_eq!(v["total_cards"], 7);
+    assert_eq!(v["car"]["model_checks"]["label"], "sourced");
+    assert_eq!(v["car"]["example_id"], "golf-wien");
+    post_ok(&http, &url, json!({"kind":"visit","revision":0})).await?;
+    post_ok(
+        &http,
+        &url,
+        json!({"kind":"answer","card":"identity","answer":"looks_fine","revision":1}),
+    )
+    .await?;
+    let at_model = post_ok(
+        &http,
+        &url,
+        json!({"kind":"answer","card":"papers","answer":"not_sure","revision":2}),
+    )
+    .await?;
+    assert_eq!(at_model["next_card"]["id"], "model-suspension");
+    assert_eq!(at_model["car"]["stage"], "inspecting");
+    let before = post_ok(
+        &http,
+        &url,
+        json!({"kind":"answer","card":"model-suspension","answer":"problem","revision":3}),
+    )
+    .await?;
+    assert_eq!(before["next_card"]["id"], "model-oil");
+    drop(first);
+    let path = dir.path().join("replacement.json");
+    std::fs::write(&path, r#"{"schema":1,"guides":[]}"#)?;
+    let replacement = path.to_str().context("test path")?;
+    let app = Workbench::start_with_catalog(dir.path(), offline, "alice", replacement)?;
+    let after: Value = http
+        .get(app.car(&id))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(after, before);
+    let second = post_ok(
+        &http,
+        &format!("{}/api/cars/from-example/golf-wien", app.base),
+        json!({}),
+    )
+    .await?;
+    assert_eq!(second["total_cards"], 4);
+    assert_eq!(second["car"]["model_checks"]["label"], "unknown");
+    let pack_path = after["export_url"].as_str().unwrap();
+    let pack_url = format!("{}{pack_path}", app.base);
+    let response = http.get(pack_url).send().await?.error_for_status()?;
+    assert!(
+        response.headers()["content-disposition"]
+            .to_str()?
+            .starts_with("attachment;")
+    );
+    let text = response.text().await?;
+    for s in [
+        "FICTIONAL",
+        "[not sure] papers",
+        "[problem] model-suspension",
+        "[not answered] model-oil",
+        "Before payment",
+        "#page=1",
+        "ADAC",
+        "unknown",
+        "ÖAMTC",
+    ] {
+        assert!(text.contains(s), "missing {s}");
+    }
+    drop(app);
+    let other = Workbench::start_with_catalog(dir.path(), offline, "bob", replacement)?;
+    assert_eq!(
+        http.get(format!("{}{pack_path}", other.base))
+            .send()
+            .await?
+            .status(),
+        404
+    );
     Ok(())
 }

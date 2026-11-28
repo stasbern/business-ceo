@@ -1,11 +1,18 @@
-//! Read-only demo endpoints. No app state, user listing, provider, or marketplace is an input.
-use axum::{Json, extract::Path, http::StatusCode};
+//! Read-only snapshot preparation. The two lookups share no model or marketplace calls.
+use super::Shared;
+use crate::model_guides::{Coverage, fixture_facts};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
 use car_buying_agent_at::{
     MIN_COMPARABLES, MaybeReason, Mode, NoReason, PricePosition, VisitVerdict,
     snapshot::{Fixture, SNAPSHOT, SNAPSHOT_DATE},
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 const BASIS: &str = "Asking prices, not sale prices.";
@@ -85,7 +92,25 @@ pub(super) struct FrozenMarket {
     snapshot_date: &'static str,
     possibly_out_of_date: bool,
     price_basis: &'static str,
-    cases: Vec<Example>,
+    cases: Vec<PreparedExample>,
+}
+
+#[derive(Serialize)]
+struct PreparedExample {
+    #[serde(flatten)]
+    market: Example,
+    model_checks: Coverage,
+}
+
+async fn parallel_evidence<M: Send + 'static, G: Send + 'static>(
+    market: impl FnOnce() -> M + Send + 'static,
+    guides: impl FnOnce() -> G + Send + 'static,
+) -> Result<(M, G), StatusCode> {
+    tokio::try_join!(
+        tokio::task::spawn_blocking(market),
+        tokio::task::spawn_blocking(guides)
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 fn stale_on(today: NaiveDate) -> Result<bool, StatusCode> {
@@ -98,13 +123,41 @@ fn stale_now() -> Result<bool, StatusCode> {
     stale_on(DateTime::<Utc>::from(SystemTime::now()).date_naive())
 }
 
-pub(super) async fn examples() -> Result<Json<FrozenMarket>, StatusCode> {
+pub(super) async fn examples(State(app): Shared) -> Result<Json<FrozenMarket>, StatusCode> {
+    let catalog = app.model_guides.clone();
+    let (market, mut guides) = parallel_evidence(
+        || {
+            SNAPSHOT
+                .iter()
+                .map(Example::from_fixture)
+                .collect::<Vec<_>>()
+        },
+        move || {
+            SNAPSHOT
+                .iter()
+                .map(|f| (f.id, catalog.lookup(&fixture_facts(f))))
+                .collect::<BTreeMap<_, _>>()
+        },
+    )
+    .await?;
+    let cases = market
+        .into_iter()
+        .map(|market| {
+            let model_checks = guides
+                .remove(market.id)
+                .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+            Ok(PreparedExample {
+                market,
+                model_checks,
+            })
+        })
+        .collect::<Result<_, StatusCode>>()?;
     Ok(Json(FrozenMarket {
         synthetic: true,
         snapshot_date: SNAPSHOT_DATE,
         possibly_out_of_date: stale_now()?,
         price_basis: BASIS,
-        cases: SNAPSHOT.iter().map(Example::from_fixture).collect(),
+        cases,
     }))
 }
 
@@ -139,6 +192,26 @@ pub(super) async fn source(Path(id): Path<String>) -> Result<String, StatusCode>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn both_evidence_workers_start_before_either_must_finish() {
+        use std::{sync::mpsc::channel, time::Duration};
+        let (a, ar) = channel();
+        let (b, br) = channel();
+        let pair = parallel_evidence(
+            move || {
+                a.send("market").unwrap();
+                br.recv_timeout(Duration::from_secs(3))
+            },
+            move || {
+                b.send("guide").unwrap();
+                ar.recv_timeout(Duration::from_secs(3))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!((pair.0.unwrap(), pair.1.unwrap()), ("guide", "market"));
+    }
 
     #[test]
     fn snapshot_age_warning_starts_on_day_31_not_day_30() {

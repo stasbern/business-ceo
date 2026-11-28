@@ -1,21 +1,24 @@
-//! Saved inspection v1. A read or transition never invokes Rig or a marketplace.
+//! Saved inspections. A read, transition or export never invokes Rig or a marketplace.
 use super::{Failure, Shared, agent_failure, failure};
 use crate::ai::Fact;
+use crate::model_guides::{Coverage, fixture_facts};
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::StatusCode,
+    http::{StatusCode, header},
+    response::IntoResponse,
     routing::get,
 };
+use car_buying_agent_at::snapshot::{SNAPSHOT, SNAPSHOT_DATE};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::Path as FsPath,
     sync::{Arc, LazyLock},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use surrealdb::{
     Surreal,
@@ -46,14 +49,14 @@ enum Answer {
     NotSure,
     Problem,
 }
-#[derive(Serialize)]
-struct Card {
-    id: &'static str,
-    prompt: &'static str,
+#[derive(Clone, Copy, Serialize)]
+struct Card<'a> {
+    id: &'a str,
+    prompt: &'a str,
     dealbreaker: bool,
 }
 // Freeze this order and wording for v1. Introduce a new version for a different deck.
-const CARDS: [Card; 4] = [
+const CARDS: [Card<'static>; 4] = [
     Card {
         id: "identity",
         prompt: "Does the vehicle identification number on the car match its documents? Do not enter the number here.",
@@ -91,15 +94,132 @@ struct Car {
     stage: Stage,
     answers: Vec<Observation>,
     revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_checks: Option<Coverage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    example_id: Option<String>,
 }
+const LIFT_CHECK: &str = "A dealbreaker was marked not sure. Before payment, ask a mechanic or ÖAMTC for a professional check on a lift and clarification of the documents. This is not a diagnosis.";
+const OAMTC: &str =
+    "https://www.oeamtc.at/mitgliedschaft/pruefdienst-leistungen/kauf-ueberpruefung/";
 impl Car {
-    fn current(&self) -> Option<&'static Card> {
+    fn model_cards(&self) -> &[crate::model_guides::Check] {
+        self.model_checks
+            .as_ref()
+            .map(Coverage::checks)
+            .unwrap_or_default()
+    }
+    fn card_at(&self, index: usize) -> Option<Card<'_>> {
+        if index < 2 {
+            return CARDS.get(index).copied();
+        }
+        let model = self.model_cards();
+        if let Some(check) = model.get(index - 2) {
+            return Some(Card {
+                id: &check.id,
+                prompt: &check.prompt,
+                dealbreaker: false,
+            });
+        }
+        CARDS.get(index - model.len()).copied()
+    }
+    fn current(&self) -> Option<Card<'_>> {
         (self.stage == Stage::Inspecting)
-            .then(|| CARDS.get(self.answers.len()))
+            .then(|| self.card_at(self.answers.len()))
             .flatten()
     }
+    fn total(&self) -> usize {
+        CARDS.len() + self.model_cards().len()
+    }
+    fn needs_lift(&self) -> bool {
+        self.answers.iter().any(|a| {
+            a.answer == Answer::NotSure && CARDS.iter().any(|c| c.id == a.card && c.dealbreaker)
+        })
+    }
+    fn price_date(&self) -> Option<chrono::NaiveDate> {
+        if self.example_id.is_some() {
+            SNAPSHOT_DATE.parse().ok()
+        } else {
+            chrono::DateTime::from_timestamp(self.saved_at, 0).map(|d| d.date_naive())
+        }
+    }
+    fn price_stale(&self) -> bool {
+        self.price_date().is_some_and(|d| {
+            (chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).date_naive() - d).num_days()
+                > 30
+        })
+    }
+    fn handoff(&self) -> String {
+        let mut lines = vec![
+            "VIEWING HANDOFF · Austria".to_owned(),
+            format!(
+                "Car {} · mode {} · stage {}",
+                self.id,
+                json!(self.mode),
+                json!(self.stage)
+            ),
+            format!(
+                "Saved (UTC): {}",
+                chrono::DateTime::from_timestamp(self.saved_at, 0)
+                    .map(|d| d.to_rfc3339())
+                    .unwrap_or_else(|| "unknown".into())
+            ),
+        ];
+        lines.push(match &self.example_id {Some(id)=>format!("FICTIONAL frozen example {id} · {SNAPSHOT_DATE}. Not market evidence."),None=>"Source: retained quotes from the buyer's submitted listing (not independently verified).".into()});
+        for (k, v) in &self.facts {
+            lines.push(format!("{k}: {v}"))
+        }
+        if self.price_stale() {
+            lines.push("Listing/price possibly out of date (older than 30 days).".into());
+        }
+        lines.push("Asking prices, not sale prices. Repair cost and price bands: unknown. No media attached.".into());
+        if self.needs_lift() {
+            lines.push(format!("\n{LIFT_CHECK}\n{OAMTC}"))
+        }
+        lines.push("\nInspection answers are buyer observations, not confirmed defects:".into());
+        for i in 0..self.total() {
+            if let Some(c) = self.card_at(i) {
+                let answer = self
+                    .answers
+                    .get(i)
+                    .map(|a| match a.answer {
+                        Answer::LooksFine => "looks fine",
+                        Answer::NotSure => "not sure",
+                        Answer::Problem => "problem",
+                    })
+                    .unwrap_or("not answered");
+                lines.push(format!("- [{}] {}: {}", answer, c.id, c.prompt));
+            }
+        }
+        lines.push("\nGeneric checks: project inspection checklist v1 (identity, papers, invoices, odometer).".into());
+        match &self.model_checks {
+            Some(Coverage::Sourced {
+                vehicle,
+                source,
+                checks,
+            }) => {
+                lines.push(format!(
+                    "Model guide: {vehicle} · {} · checked {} (sourced)",
+                    source.title, source.checked
+                ));
+                for c in checks {
+                    lines.push(format!(
+                        "{}: {} / {} · {}#page={}",
+                        c.id, c.term_de, c.term_en, source.url, c.page
+                    ))
+                }
+            }
+            Some(Coverage::Unknown { reason }) => {
+                lines.push(format!("Model guide: unknown — {reason}"))
+            }
+            None => lines.push(
+                "Model guide: unknown — legacy inspection; original card order preserved.".into(),
+            ),
+        }
+        lines.join("\n") + "\n"
+    }
     fn view(&self) -> Value {
-        json!({"car":self,"next_card":self.current(),"total_cards":CARDS.len(),"source":"/inspection-guide"})
+        json!({"car":self,"next_card":self.current(),"total_cards":self.total(),"source":"/inspection-guide","price_date":self.price_date().map(|d|d.to_string()),"price_stale":self.price_stale(),"professional_check":self.needs_lift().then(||json!({"text":LIFT_CHECK,"source":OAMTC})),"export_url":format!("/api/cars/{}/handoff",self.id)})
     }
     fn advance(&mut self, action: Action) -> Result<(), Failure> {
         match (self.stage, action) {
@@ -110,10 +230,11 @@ impl Car {
                 if expected.id != card {
                     return Err(conflict());
                 }
+                let dealbreaker = expected.dealbreaker;
                 self.answers.push(Observation { card, answer });
-                if expected.dealbreaker && answer == Answer::Problem {
+                if dealbreaker && answer == Answer::Problem {
                     self.stage = Stage::WalkAway;
-                } else if self.answers.len() == CARDS.len() {
+                } else if self.answers.len() == self.total() {
                     self.stage = Stage::Complete;
                 }
             }
@@ -185,7 +306,16 @@ pub struct Store {
     db: Surreal<Db>,
     owner: String,
     writes: Mutex<()>,
+    previews: Mutex<VecDeque<Pending>>,
 }
+struct Pending {
+    id: String,
+    created: Instant,
+    facts: BTreeMap<String, String>,
+    coverage: Coverage,
+}
+const PREVIEW_TTL: Duration = Duration::from_secs(15 * 60);
+const PREVIEW_LIMIT: usize = 32;
 impl Store {
     pub async fn open(path: &FsPath, owner: String) -> Result<Self> {
         ensure!(
@@ -210,21 +340,62 @@ impl Store {
             db,
             owner,
             writes: Mutex::new(()),
+            previews: Mutex::new(VecDeque::new()),
         })
     }
     fn key(&self, id: &str) -> String {
         format!("{}:{id}", self.owner)
     }
-    async fn create(&self, mode: Mode, facts: &[Fact]) -> Result<Car> {
+    pub async fn prepare_preview(&self, facts: &[Fact], coverage: &Coverage) -> String {
+        let mut previews = self.previews.lock().await;
+        previews.retain(|p| p.created.elapsed() < PREVIEW_TTL);
+        if previews.len() >= PREVIEW_LIMIT {
+            previews.pop_front();
+        }
+        let id = Uuid::new_v4().to_string();
+        previews.push_back(Pending {
+            id: id.clone(),
+            created: Instant::now(),
+            facts: safe_facts(facts),
+            coverage: coverage.clone(),
+        });
+        id
+    }
+    async fn save_preview(&self, id: &str, mode: Mode) -> Result<Car, Failure> {
+        let mut previews = self.previews.lock().await;
+        previews.retain(|p| p.created.elapsed() < PREVIEW_TTL);
+        let Some(i) = previews.iter().position(|p| p.id == id) else {
+            return Err(failure(
+                StatusCode::GONE,
+                "Preview expired or already saved. Reopen Cars or extract again.",
+            ));
+        };
+        let p = &previews[i];
+        let car = self
+            .create(mode, p.facts.clone(), p.coverage.clone(), None)
+            .await
+            .map_err(storage_error)?;
+        previews.remove(i);
+        Ok(car)
+    }
+    async fn create(
+        &self,
+        mode: Mode,
+        facts: BTreeMap<String, String>,
+        model_checks: Coverage,
+        example_id: Option<&str>,
+    ) -> Result<Car> {
         let car = Car {
-            schema: 1,
+            schema: 2,
+            model_checks: Some(model_checks),
+            example_id: example_id.map(str::to_owned),
             id: Uuid::new_v4().to_string(),
             mode,
             saved_at: SystemTime::now()
                 .duration_since(UNIX_EPOCH)?
                 .as_secs()
                 .try_into()?,
-            facts: safe_facts(facts),
+            facts,
             stage: Stage::VisitDecision,
             answers: vec![],
             revision: 0,
@@ -251,7 +422,13 @@ impl Store {
     }
     fn decode(s: &str) -> Result<Car> {
         let c: Car = serde_json::from_str(s)?;
-        ensure!(c.schema == 1, "Unsupported car schema");
+        ensure!(
+            matches!(
+                (c.schema, c.model_checks.as_ref()),
+                (1, None) | (2, Some(_))
+            ),
+            "Unsupported car schema or missing guide snapshot"
+        );
         Ok(c)
     }
     async fn list(&self) -> Result<Vec<Car>> {
@@ -343,6 +520,15 @@ enum Action {
 pub fn routes() -> Router<Arc<super::App>> {
     Router::new()
         .route("/api/cars", get(list).post(create))
+        .route(
+            "/api/cars/from-preview/{id}",
+            axum::routing::post(from_preview),
+        )
+        .route(
+            "/api/cars/from-example/{id}",
+            axum::routing::post(create_example),
+        )
+        .route("/api/cars/{id}/handoff", get(export))
         .route("/api/cars/{id}", get(open).post(change).delete(remove))
         .route(
             "/inspection-guide",
@@ -372,16 +558,73 @@ async fn create(State(app): Shared, Json(input): Json<Intake>) -> Result<Json<Va
         .await
         .map_err(|e| agent_failure(&e, "Extraction failed. No car was saved."))?;
     Ok(Json(
-        db.create(input.mode, &facts)
-            .await
-            .map_err(storage_error)?
-            .view(),
+        db.create(
+            input.mode,
+            safe_facts(&facts),
+            app.model_guides.lookup(&facts),
+            None,
+        )
+        .await
+        .map_err(storage_error)?
+        .view(),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartExample {}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavePreview {
+    mode: Mode,
+}
+async fn from_preview(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Json(input): Json<SavePreview>,
+) -> Result<Json<Value>, Failure> {
+    Ok(Json(
+        store(&app)?.save_preview(&id, input.mode).await?.view(),
+    ))
+}
+async fn create_example(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Json(_): Json<StartExample>,
+) -> Result<Json<Value>, Failure> {
+    let f = SNAPSHOT.iter().find(|f| f.id == id).ok_or_else(missing)?;
+    let facts = fixture_facts(f);
+    let car = store(&app)?
+        .create(
+            Mode::Daily,
+            safe_facts(&facts),
+            app.model_guides.lookup(&facts),
+            Some(f.id),
+        )
+        .await
+        .map_err(storage_error)?;
+    Ok(Json(car.view()))
+}
+async fn export(State(app): Shared, Path(id): Path<String>) -> Result<impl IntoResponse, Failure> {
+    let car = store(&app)?
+        .load(&id)
+        .await
+        .map_err(storage_error)?
+        .ok_or_else(missing)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"viewing-{}.txt\"", car.id),
+            ),
+        ],
+        car.handoff(),
     ))
 }
 async fn list(State(app): Shared) -> Result<Json<Value>, Failure> {
     let cars = store(&app)?.list().await.map_err(storage_error)?;
     Ok(Json(
-        json!({"cars":cars.iter().map(|c|json!({"id":c.id,"make":c.facts.get("make"),"mode":c.mode,"stage":c.stage,"answered":c.answers.len()})).collect::<Vec<_>>()}),
+        json!({"cars":cars.iter().map(|c|json!({"id":c.id,"make":c.facts.get("make"),"mode":c.mode,"stage":c.stage,"answered":c.answers.len(),"fictional":c.example_id.is_some()})).collect::<Vec<_>>()}),
     ))
 }
 async fn open(State(app): Shared, Path(id): Path<String>) -> Result<Json<Value>, Failure> {
@@ -416,4 +659,28 @@ async fn remove(State(app): Shared, Path(id): Path<String>) -> Result<Json<Value
         .check()
         .map_err(storage_error)?;
     Ok(Json(json!({"deleted":true})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_record_keeps_its_original_four_card_deck_and_answers() {
+        let payload=json!({"schema":1,"id":"old-car","mode":"daily","saved_at":1720000000,"facts":{"make":"VW"},"stage":"inspecting","revision":4,"answers":[{"card":"identity","answer":"looks_fine"},{"card":"papers","answer":"not_sure"},{"card":"invoices","answer":"problem"}]}).to_string();
+        let mut c = Store::decode(&payload).unwrap();
+        assert_eq!(c.total(), 4);
+        assert_eq!(c.current().unwrap().id, "odometer");
+        assert!(c.needs_lift());
+        c.advance(Action::Answer {
+            card: "odometer".into(),
+            answer: Answer::LooksFine,
+        })
+        .unwrap();
+        assert!(c.current().is_none());
+        assert_eq!(c.answers.len(), 4);
+        assert!(c.handoff().contains("legacy inspection"));
+        let bad = payload.replace("\"schema\":1", "\"schema\":2");
+        assert!(Store::decode(&bad).is_err());
+    }
 }
