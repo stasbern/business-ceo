@@ -258,13 +258,19 @@ impl Importer {
                 .timeout(Duration::from_secs(10))
                 .user_agent("CarBuyingAgentAT/0.2 (one buyer-submitted posting)")
                 .build()
-                .map_err(|_| unavailable())?;
+                .map_err(|e| {
+                    eprintln!("Posting GET: client setup failed: {e}");
+                    unavailable()
+                })?;
             let response = client
                 .get(link.url.clone())
                 .header("Accept", "text/html")
                 .send()
                 .await
-                .map_err(|_| unavailable())?;
+                .map_err(|e| {
+                    eprintln!("Posting GET failed (proxies are bypassed): {e:#}");
+                    unavailable()
+                })?;
             Ok((
                 parse(&read_response(response).await?, &link.id)?,
                 "direct HTTPS",
@@ -330,6 +336,12 @@ fn unavailable() -> Failure {
 }
 async fn read_response(mut r: reqwest::Response) -> Result<Vec<u8>, Failure> {
     let status = r.status();
+    let kind = r
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("none");
+    eprintln!("Posting GET: HTTP {status}, content type {kind}");
     if status.is_redirection() || matches!(status.as_u16(), 401 | 403 | 407 | 429 | 451) {
         return Err(failure(StatusCode::FORBIDDEN, BLOCKED));
     }

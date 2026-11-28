@@ -234,7 +234,8 @@ impl Cell {
         }
     }
 }
-fn model_failure(e: &anyhow::Error) -> Failure {
+fn model_failure(step: &str, e: &anyhow::Error) -> Failure {
+    eprintln!("Buyer review: the chat model failed while {step}.");
     crate::agent_failure(
         e,
         "The chat model could not read this posting. Check the endpoint, model ID and key. Nothing was guessed.",
@@ -291,7 +292,12 @@ async fn review(
         Input::Listing { text } => (false, text, None),
         Input::Link { url } => {
             let link = posting::Link::parse(&url)?;
-            let import = b.postings.fetch(&link).await?;
+            let import = b.postings.fetch(&link).await.inspect_err(|e| {
+                eprintln!(
+                    "Buyer review: posting {} not imported ({}): {}",
+                    link.id, e.0, e.1.0["error"]
+                );
+            })?;
             (false, import.text.clone(), Some(Posting::Imported(import)))
         }
         Input::PastedPosting { url, text } => {
@@ -369,7 +375,7 @@ async fn match_guide(
     let (id, reason) = agents
         .identify(car, &options)
         .await
-        .map_err(|e| model_failure(&e))?;
+        .map_err(|e| model_failure("matching the research guide", &e))?;
     let chosen = id.and_then(|id| candidates.iter().find(|g| g.id == id).map(|g| (*g).clone()));
     Ok(match (chosen, Fact::registration_year(facts)) {
         (Some(g), Some(y)) if !g.covers(y) => {
@@ -479,10 +485,23 @@ async fn build_review(
             sample_facts(),
             "Illustrative listing · facts prepared in advance",
         ),
-        Some(a) => (
-            a.read_posting(&text).await.map_err(|e| model_failure(&e))?,
-            "Read by the chat model; each value is checked against a quote from the posting",
-        ),
+        Some(a) => {
+            let size = text.chars().count();
+            eprintln!("Buyer review: the chat model is reading the posting ({size} characters)...");
+            let started = std::time::Instant::now();
+            let facts = a.read_posting(&text).await.map_err(|e| {
+                model_failure(&format!("reading the posting ({size} characters)"), &e)
+            })?;
+            let sourced = facts.iter().filter(|f| f.label == "sourced").count();
+            eprintln!(
+                "Buyer review: {sourced} quoted facts in {:.0?}.",
+                started.elapsed()
+            );
+            (
+                facts,
+                "Read by the chat model; each value is checked against a quote from the posting",
+            )
+        }
     };
     let car = car_json(&facts);
     let year = Fact::registration_year(&facts);
@@ -568,12 +587,15 @@ async fn build_review(
     let (applies, applies_note) = match (agents, &guide) {
         (Some(a), Some(g)) => match applicable(b, a, g, &car, &text).await {
             Ok(found) => (found, None),
-            Err(_) => (
-                vec![],
-                Some(
-                    "The chat model could not judge which known faults apply. The guide's checks are still shown.",
-                ),
-            ),
+            Err(e) => {
+                eprintln!("Buyer review: known-fault relevance failed: {e:#}");
+                (
+                    vec![],
+                    Some(
+                        "The chat model could not judge which known faults apply. The guide's checks are still shown.",
+                    ),
+                )
+            }
         },
         (None, Some(_)) => (
             vec![],
@@ -728,7 +750,8 @@ async fn tip(State(b): State<Arc<Buyer>>, Json(t): Json<Tip>) -> Result<Json<Val
     })?;
     if let Some(agents) = &b.agents {
         let refs: Vec<_> = hits.iter().take(6).collect();
-        let answer = agents.answer(&question, "en", &refs).await.map_err(|_| {
+        let answer = agents.answer(&question, "en", &refs).await.map_err(|e| {
+            eprintln!("Buyer tip: the chat model failed: {e:#}");
             failure(
                 StatusCode::BAD_GATEWAY,
                 "The model did not return a usable research answer. Your report is still available.",

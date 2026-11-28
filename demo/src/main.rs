@@ -353,7 +353,9 @@ async fn local_only(req: Request, next: Next) -> Response {
 }
 
 fn agent_failure(error: &anyhow::Error, generic: &'static str) -> Failure {
-    // Never echo upstream payloads, user prompts or keys in a browser error.
+    // Never echo upstream payloads, user prompts or keys in a browser error; the operator's log gets the cause.
+    let cause: String = format!("{error:#}").chars().take(1200).collect();
+    eprintln!("Model request failed: {cause}");
     if error.is::<tokio::time::error::Elapsed>() {
         failure(
             StatusCode::GATEWAY_TIMEOUT,

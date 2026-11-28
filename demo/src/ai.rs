@@ -385,12 +385,27 @@ fn validate_facts(posting: &str, candidates: Vec<Candidate>) -> Vec<Fact> {
 }
 
 fn parse_json<T: DeserializeOwned>(raw: &str) -> Result<T> {
+    // A cut-off reply usually means the output token limit or context size was reached.
+    let ending = || {
+        let tail: String = raw
+            .chars()
+            .rev()
+            .take(300)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!(
+            "reply was {} characters, ending with {tail:?}",
+            raw.chars().count()
+        )
+    };
     let mut text = raw.trim();
     for (open, close) in [("<think>", "</think>"), ("<thought>", "</thought>")] {
         if let Some(after) = text.strip_prefix(open) {
             text = after
                 .split_once(close)
-                .context("Incomplete model reasoning block")?
+                .with_context(|| format!("Incomplete model reasoning block; {}", ending()))?
                 .1
                 .trim();
         }
@@ -401,7 +416,7 @@ fn parse_json<T: DeserializeOwned>(raw: &str) -> Result<T> {
     {
         text = block
             .strip_suffix("```")
-            .context("Incomplete JSON fence")?
+            .with_context(|| format!("Incomplete JSON fence; {}", ending()))?
             .trim();
     }
     serde_json::from_str(text)
@@ -410,7 +425,12 @@ fn parse_json<T: DeserializeOwned>(raw: &str) -> Result<T> {
             let (start, end) = (text.find('{').ok_or(e)?, text.rfind('}').unwrap_or(0));
             serde_json::from_str(text.get(start..=end).unwrap_or_default())
         })
-        .context("Model did not return the expected JSON structure")
+        .with_context(|| {
+            format!(
+                "Model did not return the expected JSON structure; {}",
+                ending()
+            )
+        })
 }
 
 /// One research guide the matcher may choose, with its identity notes.
