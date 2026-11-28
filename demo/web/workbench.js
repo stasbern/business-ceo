@@ -1,0 +1,119 @@
+const $ = id => document.getElementById(id);
+function node(tag, text) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  return el;
+}
+async function request(path, data) {
+  const options = data === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)};
+  const response = await fetch(path, options);
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw Error(body.error || `Request failed (${response.status})`);
+  }
+  return response.json();
+}
+const configuration = request('/api/status');
+configuration.then(s => {
+  $('status').textContent = `Configured model: ${s.model} · ${s.extraction} · ${s.retrieval}. Not a connectivity test.`;
+}).catch(e => { $('status').textContent = e.message; });
+
+function submit(formId, outputId, work) {
+  const form = $(formId), out = $(outputId);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = form.querySelector('[type=submit]');
+    button.disabled = true;
+    out.classList.remove('error');
+    out.textContent = 'Working…';
+    try { await work(out); }
+    catch (err) { out.classList.add('error'); out.textContent = err.message; }
+    finally { button.disabled = false; }
+  });
+}
+function disclosure(title, css) {
+  const details = node('details', '');
+  details.append(node('summary', title));
+  if (css) details.className = css;
+  return details;
+}
+function sourceLink(title, path) {
+  const link = node('a', title);
+  link.href = path; link.target = '_blank'; link.rel = 'noopener';
+  return link;
+}
+function draftBlock(questions) {
+  const section = node('section', ''); section.className = 'draft';
+  section.append(node('h3', 'Questions for this seller'));
+  if (!questions.length) {
+    section.append(node('p', 'No follow-up draft: the reader found quotes for all listing fields.'));
+    return section;
+  }
+  section.append(node('small', 'Drafted from fields without a usable quote. Check the listing before you send anything.'));
+  const list = node('ol', ''); list.lang = 'de';
+  for (const q of questions) list.append(node('li', q.question_de));
+  const copy = node('button', 'Copy German questions'); copy.type = 'button'; copy.className = 'secondary';
+  const message = node('small', ''); message.setAttribute('role','status');
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(questions.map(q => q.question_de).join('\n')); message.textContent = 'Copied. Nothing was sent.'; }
+    catch { message.textContent = 'Clipboard unavailable. Select the questions above and copy them manually.'; }
+  };
+  section.append(list, copy, message);
+  return section;
+}
+const listingChanged = 'Listing edited. Extract again to update the facts and seller questions.';
+$('listing').addEventListener('input', () => { $('facts').textContent = listingChanged; });
+submit('extract', 'facts', async out => {
+  const text = $('listing').value, result = await request('/api/listing', {text});
+  if (text !== $('listing').value) { out.textContent = listingChanged; return; }
+  const fields = [...result.facts].sort((a,b) => Number(!!b.quote) - Number(!!a.quote));
+  const list = node('ul',''), more = disclosure('Show remaining fields'), rest = node('ul','');
+  fields.forEach((f,i) => (i < 3 ? list : rest).append(node('li', `${f.field}: ${f.quote || 'no usable quote'} · ${f.label}`)));
+  more.append(rest);
+  const source = disclosure('Source: submitted listing', 'source-box'); source.append(node('pre', text));
+  out.replaceChildren(node('h3','Listing facts'), list, more, source, draftBlock(result.seller_questions));
+});
+
+let topics = [];
+function showTopics() {
+  const lang = $('lang').value, box = $('topics'); box.replaceChildren();
+  const more = disclosure('Show more notes');
+  for (const [i, topic] of topics.entries()) {
+    const detail = disclosure(topic.title, 'note'), note = node('p', topic.note[lang]); note.lang = lang;
+    detail.append(note);
+    if (lang === 'de') {
+      const translation = disclosure('English translation'); translation.append(node('p', topic.note.en)); detail.append(translation);
+    }
+    detail.append(sourceLink('Open source · project checklist', topic.source));
+    const example = node('button','Use example question'); example.type = 'button';
+    example.onclick = () => {
+      $('ask-notes').open = true; $('question').value = topic.example[lang]; $('question').focus();
+      $('answer').textContent = 'Example selected. Choose Find checklist answer to send it.';
+    };
+    detail.append(example); (i < 3 ? box : more).append(detail);
+  }
+  if (topics.length > 3) box.append(more);
+}
+request('/api/guide/topics').then(data => { topics = data; showTopics(); }).catch(err => { $('topics').textContent = err.message; });
+$('lang').addEventListener('change', () => {
+  if (topics.length) showTopics();
+  $('answer').textContent = 'Choose Find checklist answer to search in this language.';
+});
+$('question').addEventListener('input', () => { $('answer').textContent = 'Question edited. Submit to search the checklist.'; });
+submit('ask', 'answer', async out => {
+  const question = $('question').value, language = $('lang').value;
+  const result = await request('/api/ask', {question, language});
+  if (question !== $('question').value || language !== $('lang').value) return;
+  const a = result.answer;
+  if (a.source && a.quote) {
+    const passage = topics.find(t => t.source === a.source);
+    const quote = node('blockquote', a.quote); quote.lang = language;
+    out.replaceChildren(node('strong','From the general checklist'), quote, sourceLink(`Read source: ${passage?.title || 'project note'} · ${a.label}`, a.source));
+  } else {
+    out.replaceChildren(node('strong','Unknown — the checklist has no supported answer.'), node('p','Try one of the topics above. For facts about an individual car, use Read the listing.'));
+  }
+  const trace = disclosure('How this answer was found');
+  if (a.reason) trace.append(node('p',a.reason));
+  trace.append(node('small', `${result.retrieval} · ${result.retrieved.length} retrieved · ${result.chat_called ? 'chat model called: '+result.model : 'no chat call'}`));
+  out.append(trace);
+});

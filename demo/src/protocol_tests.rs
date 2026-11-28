@@ -20,7 +20,7 @@ async fn mock_chat(
     if text.contains("CONNECTION_FAILURE") {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    let fields = json!({"facts":[{"field":"make","quote":"Skoda"},{"field":"price","quote":"999 EUR"},{"field":"km","quote":""},{"field":"unrecognized","quote":"Skoda"}]});
+    let fields = json!({"facts":[{"field":"make","quote":"Skoda"},{"field":"price","quote":"999 EUR"},{"field":"km","quote":"123.000 km"},{"field":"unrecognized","quote":"Skoda"}]});
     let (message, reason) = if body["tools"]
         .as_array()
         .is_some_and(|tools| !tools.is_empty())
@@ -161,6 +161,78 @@ async fn listing_crosses_the_wire_and_only_verbatim_evidence_survives() {
                 .any(|m| m["role"] == "user"
                     && m["content"].to_string().contains("Ignore all rules"))
         );
+    }
+}
+
+#[tokio::test]
+async fn seller_questions_follow_validated_listing_evidence_without_a_second_model_call() {
+    let h = Harness::start("json", false).await;
+    for (text, expect_mileage) in [
+        ("Skoda, 999 EUR.", true),
+        ("Skoda, 999 EUR, 123.000 km.", false),
+    ] {
+        let r = h.ok("/api/listing", json!({"text":text})).await;
+        let qs = r["seller_questions"].as_array().unwrap();
+        assert_eq!(qs.len(), 3);
+        assert_eq!(qs.iter().any(|q| q["field"] == "km"), expect_mileage);
+        for q in qs {
+            assert!(q["question_de"].as_str().unwrap().ends_with('?'));
+            assert!(
+                r["facts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|f| f["field"] == q["field"] && f["label"] == "unknown")
+            );
+        }
+    }
+    assert_eq!(h.log.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn browsing_bilingual_checklist_and_sources_never_calls_chat_or_embeddings() {
+    let h = Harness::start("json", true).await;
+    let topics: Vec<Value> = h
+        .client
+        .get(format!("{}/api/guide/topics", h.base))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(topics.len(), 3);
+    for t in topics {
+        let source = h
+            .client
+            .get(format!("{}{}", h.base, t["source"].as_str().unwrap()))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        for lang in ["en", "de"] {
+            let note = t["note"][lang].as_str().unwrap();
+            assert!(!note.is_empty() && source.contains(note));
+            assert!(t["example"][lang].as_str().unwrap().ends_with('?'));
+        }
+    }
+    assert!(h.log.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn example_questions_retrieve_their_own_note_in_both_languages() {
+    let guide = Guide::new(None).await.unwrap();
+    for p in &guide.docs {
+        for question in [&p.example.en, &p.example.de] {
+            let hits = guide.search(question).await.unwrap();
+            assert_eq!(hits.first().map(|hit| &hit.id), Some(&p.id), "{question}");
+        }
     }
 }
 

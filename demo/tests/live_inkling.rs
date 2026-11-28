@@ -58,6 +58,15 @@ async fn live_extraction_and_rag() -> Result<()> {
             .any(|f| f["field"] == "km" && f["label"] == "unknown"),
         "Absent mileage was not unknown"
     );
+    let questions = reply["seller_questions"]
+        .as_array()
+        .context("No seller draft in listing preview")?;
+    ensure!(
+        questions.len() <= 3
+            && questions.iter().any(|q| q["field"] == "km")
+            && !questions.iter().any(|q| q["field"] == "price"),
+        "Draft should ask about missing mileage, not the quoted price"
+    );
     let reply: Value = client.post(format!("{base}/api/ask")).json(&json!({"question":"Which service invoices should I ask the seller to show?","language":"en"})).send().await?.json().await?;
     ensure!(reply.get("error").is_none(), "Guide: {}", reply["error"]);
     let answer = &reply["answer"];

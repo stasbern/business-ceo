@@ -1,6 +1,13 @@
 # Run a live model against a listing
 
-This is the model-backed demo, not the offline price example. It has two independent actions: **Extract with AI** sends the text you submit to the configured chat server; **Ask the guide** retrieves passages and sends them with your question to a second Rig agent. The second action searches the guide, not the pasted listing. No marketplace accounts, cloud API keys, or seller contact are required.
+This is the model-backed demo, not the offline price example. Choose the side that matches your question:
+
+| You want to know… | Use | Where the result comes from |
+| --- | --- | --- |
+| “What did this seller actually say, and what should I ask them?” | **Read the listing → Extract with AI** | Your model selects quotes from the pasted text. For fields with no usable quote, Rust drafts up to three German questions for you to copy. No second AI call and nothing is sent to the seller. |
+| “What should I look for at a viewing generally?” | **Viewing checklist** | Open a project-authored note on service records, cold start, or asking prices. Browsing and switching EN/DE make no AI calls. Optionally select **Use example question → Find checklist answer**: a second Rig agent looks for an exact quote. It does **not** read the pasted listing or saved car. |
+
+No marketplace accounts or cloud API keys are required for local inference. See the [checkpoint tracker](../ROADMAP.md) for what comes next.
 
 ## Run on the Inkling machine
 
@@ -9,7 +16,7 @@ This is the model-backed demo, not the offline price example. It has two indepen
 3. Use Rust **1.97.1 or later**, Cargo, a C/C++ toolchain and CMake (Windows: Visual Studio C++ Build Tools and Windows SDK). A fresh machine needs registry access for the first Cargo build, or a pre-populated Cargo cache. Run `cargo run --locked --manifest-path demo/Cargo.toml` from the root, or choose **Tasks: Run Task → Run local AI workbench** in VS Code. No svarog checkout or database installation is required.
 4. Open **http://127.0.0.1:8765** on the same machine. The header shows the *configured* model and retrieval mode. It is not a successful connection test. The browser only contacts this loopback web app; the Rust process contacts your configured model endpoints. Stop the process with Ctrl+C.
 
-**First useful experiment:** change the fictional listing's price, remove its mileage, and click **Extract with AI**. Inspect the returned price quote, the unknown mileage and the submitted source. Then ask “Which service invoices should I ask the seller to show?” and **open the source passage**. Try “Welche Servicebelege soll ich vergleichen?” with Deutsch selected. These are instructions for a live test, not canned model outputs. Quotations prove that the words appear in the source, not that the seller is truthful or the model selected the right field.
+**First useful experiment:** change the fictional listing's price, remove the mileage, and click **Extract with AI**. Expect the new price quote, unknown mileage, and “Wie hoch ist der aktuelle Kilometerstand?” in the draft. Put the mileage back and extract again: if the model quotes it, the mileage question disappears. Compare this with opening **Service records · Servicebelege** on the checklist: that note stays the same regardless of your listing. A matching quote proves the words appear, not that the seller is truthful or the extracted field is correct.
 
 ## Verify the live model
 

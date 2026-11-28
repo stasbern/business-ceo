@@ -1,0 +1,12 @@
+# Buyer demo · checkpoint tracker
+
+Each row describes something a buyer can try. **Verified** means the named local checks passed, not that every requirement in the linked area is complete. Live Inkling checks run on the owner's machine. The builder makes local checkpoints; the owner handles pushes.
+
+| Checkpoint | Status | What changes for the buyer | How to tell it works |
+| --- | --- | --- | --- |
+| 01–03 · listing preview and saved inspections | Verified locally | Extract quoted facts with Rig; save a limited snapshot and resume a four-card demo inspection. | Answer three cards, restart with the model offline, select the same car: card four opens. [Restart test](demo/tests/saved_restart.rs). |
+| 04 · checklist vs. this car | Verified locally | Browse the project's three general notes without inference; optionally ask for a cited quote. On the listing side, get up to three German seller questions based on fields without a supported quote (part of S1-7). | Open a checklist note without contacting the model. Remove mileage from the listing and extract: get a mileage question. Restore mileage and extract again: with a supported mileage quote, the question disappears. [HTTP checks](demo/src/protocol_tests.rs) · [run on Inkling](demo/README.md#verify-the-live-model). |
+| 05 · is this example worth a visit? | Next | Put the existing Rust verdict and price-position rules in the browser for the three **fictional** frozen cases (S1-3a/b, S1-7; AT-3). Do not assign a fixture's prices to an arbitrary pasted ad. | Open the Alfa fixture: three comparables, no price judgment, **maybe**. Open the other two: see the asking-price sample, date, and reason for **yes** or **no**. |
+| 06 · what should I check on this model? | Planned; needs owner-approved source | Add a model-specific buying guide to retrieval. Show the top sourced checks, separately from generic inspection prompts (S1-4, S2-1/2). Exercise independent evidence lookups in parallel (A-6 / remaining RT-10 spike). | For a covered model, open a red flag's exact source passage. For an uncovered model, get **unknown**, never another model's faults. |
+
+**Later, gated:** live marketplace adapters only after access and source approval (RT-2/3); legal, parts and media sourcing before mod scores and repair costs; then inspection pricing and contract drafting. The [requirements](Car_Buying_Agent_Austria_Requirements_for_Steps_0_to_2.md) remain the full backlog, including profile and bilingual UI work. No live search, seller contact, payment or signing is implied by these checkpoints.

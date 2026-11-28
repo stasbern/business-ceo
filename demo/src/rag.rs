@@ -2,7 +2,7 @@
 //! stasbern/svarog 89697a7 (rig/retrieval.rs and rig/knowledge/embedding.rs).
 use anyhow::{Context, Result, ensure};
 use rig::{DynModel, operation::Embedding, providers::openai::OpenAI};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, time::Duration};
 use tokio::time::timeout;
 
@@ -10,6 +10,12 @@ use tokio::time::timeout;
 pub struct Passage {
     pub id: String,
     pub title: String,
+    pub en: String,
+    pub de: String,
+    pub example: ExampleQuestion,
+}
+#[derive(Deserialize, Serialize)]
+pub struct ExampleQuestion {
     pub en: String,
     pub de: String,
 }
@@ -106,6 +112,9 @@ impl Guide {
                 && docs.iter().all(|p| !p.id.is_empty()
                     && p.id.bytes().all(|c| c.is_ascii_lowercase() || c == b'-')
                     && ids.insert(&p.id)
+                    && !p.title.trim().is_empty()
+                    && !p.example.en.trim().is_empty()
+                    && !p.example.de.trim().is_empty()
                     && !p.en.trim().is_empty()
                     && !p.de.trim().is_empty()),
             "Invalid demo corpus"

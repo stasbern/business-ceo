@@ -4,6 +4,7 @@ mod cars;
 #[cfg(test)]
 mod protocol_tests;
 mod rag;
+mod seller;
 
 use ai::{Agents, connect, setting};
 use anyhow::{Context, Result};
@@ -54,8 +55,9 @@ async fn listing(State(app): Shared, Json(input): Json<Listing>) -> Result<Json<
     let facts = app.agents.extract(&input.text).await.map_err(|e| {
         agent_failure(&e, "Extraction failed. Check the endpoint, model ID, key, and extraction mode. No sample output was substituted.")
     })?;
+    let seller_questions = seller::draft(&facts);
     Ok(Json(
-        json!({"model":app.model,"facts":facts,"source":"submitted listing"}),
+        json!({"model":app.model,"facts":facts,"source":"submitted listing","seller_questions":seller_questions}),
     ))
 }
 
@@ -101,6 +103,22 @@ async fn source(State(app): Shared, Path(id): Path<String>) -> Result<String, St
         "{}\nProject-authored demo guide · sourced, not official guidance\n\nEN: {}\n\nDE: {}",
         p.title, p.en, p.de
     ))
+}
+
+// Browsing a source note must not run a search, initialize embeddings, or call chat.
+async fn checklist_topics(State(app): Shared) -> Json<Vec<Value>> {
+    Json(
+        app.guide
+            .docs
+            .iter()
+            .map(|p| {
+                json!({
+                    "title":p.title, "source":format!("/sources/{}",p.id), "example":p.example,
+                    "note":{"en":p.en,"de":p.de}
+                })
+            })
+            .collect(),
+    )
 }
 
 async fn local_only(req: Request, next: Next) -> Response {
@@ -165,6 +183,15 @@ fn routes(app: App) -> Router {
         )
         .route("/api/status", get(status))
         .route(
+            "/workbench.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/workbench.js"),
+                )
+            }),
+        )
+        .route(
             "/cars.js",
             get(|| async {
                 (
@@ -175,6 +202,7 @@ fn routes(app: App) -> Router {
         )
         .route("/api/listing", post(listing))
         .route("/api/ask", post(ask))
+        .route("/api/guide/topics", get(checklist_topics))
         .route("/sources/{id}", get(source))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn(local_only))

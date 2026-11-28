@@ -1,5 +1,9 @@
 # Car Buying Agent · Austria
 
+**Track the work:** the [checkpoint roadmap](ROADMAP.md) lists what's verified, what's next, and a buyer-facing test for each milestone.
+
+**Checkpoint 04 — [this car vs. general advice](demo/README.md):** listing previews now include German follow-up questions derived from gaps in the extraction. The separate viewing checklist can be read directly; using AI to find a quote in it is optional.
+
 **Checkpoint 03 — [save and resume a viewing](demo/README.md#save-and-resume-an-inspection):** an optional embedded database keeps the visit decision and each inspection answer. Reopening a car reads the saved record, not the model or a marketplace. The ordinary preview task still works without the native database dependency.
 
 **Checkpoint 02 — try it with your own model:** the [live AI demo](demo/README.md) serves a browser page from Rust. One Rig agent extracts quoted facts from pasted listings; another selects a cited answer from a small local guide. Start with **[setup for Inkling 2 Mini](demo/README.md#run-on-the-inkling-machine)**. The live path never substitutes the fictional checkpoint-01 results. The two crates have separate lockfiles so the original rules tests remain dependency-free.
@@ -33,8 +37,8 @@ The [frozen inputs](fixtures/step1.rs) are **fictional**, written for these test
 - **S1-3a / AT-3 (rule level):** zero to four peers cannot establish a price position. At five, the observed minimum and maximum are inclusive. These are **asking prices, not sale prices** (S1-3b). No Step 2 valuation is calculated.
 - **S1-7 / A-4:** an evidenced walk-away or unexplained premium wins over missing information; otherwise, missing key facts or a small sample return *maybe*. Missing prices are not treated as zero. Rules use integer euro cents and are independent of sample order.
 
-The [screening function](src/lib.rs) expects one price per distinct peer, excluding the subject. It accepts explicit evidence signals; collecting them, selecting comparable tiers, cross-site deduplication, and drafting seller questions are **not implemented**. The [snapshot tests](tests/checkpoint.rs) exercise this boundary, not the full AT-1–AT-12 suite.
+The [screening function](src/lib.rs) expects one price per distinct peer, excluding the subject. It accepts explicit evidence signals; selecting live comparable tiers and cross-site deduplication are **not implemented**. Seller questions are now drafted separately in the [live demo](demo/src/seller.rs). The [snapshot tests](tests/checkpoint.rs) exercise the rules, not the full AT-1–AT-12 suite.
 
 ## Next checkpoint
 
-The [RT-10 spike](docs/research/RT-10-workflow.md) covers the inspection pause and restart; independent comparables/known-problems lookups are still to be tested. The [live acceptance probe](demo/README.md#verify-the-live-model) exercises the actual Inkling setup. Live marketplaces remain disabled.
+**05: bring the frozen comparison and visit verdict into the browser.** The [roadmap](ROADMAP.md) gives the pass/fail examples and the source approval needed for the following milestone. Live marketplaces remain disabled.
