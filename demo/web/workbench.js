@@ -15,7 +15,14 @@ async function request(path, data) {
 }
 const configuration = request('/api/status');
 configuration.then(s => {
-  $('status').textContent = `Chat: ${s.model} · Embeddings: ${s.embedding_model || 'not configured'} · ${s.retrieval}. Configuration only.`;
+  const k = s.knowledge || {};
+  $('status').textContent = `Chat: ${s.model || 'not configured'} · Embeddings: ${s.embedding_model || 'not configured'} · ${s.retrieval} · Knowledge base: ${k.guides ?? 0} guides, ${k.chunks ?? 0} passages, vectors ${k.embedding || 'off'} (${k.embedded ?? 0}/${k.chunks ?? 0}).`;
+  if (s.model) return;
+  for (const b of document.querySelectorAll('#model-test, #extract [type=submit], #ask [type=submit], #save-car button')) {
+    b.disabled = true;
+    b.title = 'Needs a chat model: set LLM_BASE_URL and BASE_MODEL in .env and restart.';
+  }
+  $('model-result').textContent = 'No chat model configured. Research guides, fictional examples and saved cars still work; AI actions are disabled.';
 }).catch(e => { $('status').textContent = e.message; });
 $('model-test').onclick=async()=>{
   const b=$('model-test'),out=$('model-result');b.disabled=true;out.textContent='Testing retrieval and a cited chat answer…';
@@ -91,9 +98,9 @@ $('listing').addEventListener('input', () => { $('facts').textContent = listingC
 submit('extract', 'facts', async out => {
   const text = $('listing').value, result = await request('/api/listing', {text});
   if (text !== $('listing').value) { out.textContent = listingChanged; return; }
-  const fields = [...result.facts].sort((a,b) => Number(!!b.quote) - Number(!!a.quote));
+  const fields = [...result.facts].sort((a,b) => Number(b.label === 'sourced') - Number(a.label === 'sourced'));
   const list = node('ul',''), more = disclosure('Show remaining fields'), rest = node('ul','');
-  fields.forEach((f,i) => (i < 3 ? list : rest).append(node('li', `${f.field}: ${f.quote || 'no usable quote'} · ${f.label}`)));
+  fields.forEach((f,i) => (i < 8 ? list : rest).append(node('li', f.label === 'sourced' ? `${f.field}: ${f.value} · “${f.quote}”` : `${f.field}: unknown`)));
   more.append(rest);
   const source = disclosure('Source: submitted listing', 'source-box'); source.append(node('pre', text));
   out.replaceChildren(node('h3','Listing facts'), list, more, source, modelChecks(result.model_checks), draftBlock(result.seller_questions));
@@ -110,18 +117,18 @@ submit('extract', 'facts', async out => {
 let topics = [];
 function showTopics() {
   const lang = $('lang').value, box = $('topics'); box.replaceChildren();
-  const more = disclosure('Show more notes');
+  const more = disclosure('Show more guides');
   for (const [i, topic] of topics.entries()) {
     const detail = disclosure(topic.title, 'note'), note = node('p', topic.note[lang]); note.lang = lang;
     detail.append(note);
     if (lang === 'de') {
       const translation = disclosure('English translation'); translation.append(node('p', topic.note.en)); detail.append(translation);
     }
-    detail.append(sourceLink('Open source · project checklist', topic.source));
+    detail.append(sourceLink('Open the guide', topic.source));
     const example = node('button','Use example question'); example.type = 'button';
     example.onclick = () => {
       $('ask-notes').open = true; $('question').value = topic.example[lang]; $('question').focus();
-      $('answer').textContent = 'Example selected. Choose Find checklist answer to send it.';
+      $('answer').textContent = 'Example selected. Choose Find research answer to send it.';
     };
     detail.append(example); (i < 3 ? box : more).append(detail);
   }
@@ -130,20 +137,21 @@ function showTopics() {
 request('/api/guide/topics').then(data => { topics = data; showTopics(); }).catch(err => { $('topics').textContent = err.message; });
 $('lang').addEventListener('change', () => {
   if (topics.length) showTopics();
-  $('answer').textContent = 'Choose Find checklist answer to search in this language.';
+  $('answer').textContent = 'Choose Find research answer to search in this language.';
 });
-$('question').addEventListener('input', () => { $('answer').textContent = 'Question edited. Submit to search the checklist.'; });
+$('question').addEventListener('input', () => { $('answer').textContent = 'Question edited. Submit to search the research.'; });
 submit('ask', 'answer', async out => {
   const question = $('question').value, language = $('lang').value;
   const result = await request('/api/ask', {question, language});
   if (question !== $('question').value || language !== $('lang').value) return;
   const a = result.answer;
   if (a.source && a.quote) {
-    const passage = topics.find(t => t.source === a.source);
+    const guide = a.source.split('/').slice(0, 3).join('/') + '/';
+    const passage = topics.find(t => t.source.startsWith(guide));
     const quote = node('blockquote', a.quote); quote.lang = language;
-    out.replaceChildren(node('strong','From the general checklist'), quote, sourceLink(`Read source: ${passage?.title || 'project note'} · ${a.label}`, a.source));
+    out.replaceChildren(node('strong','From the research guides'), quote, sourceLink(`Read source: ${passage?.title || 'research guide'} · ${a.label}`, a.source));
   } else {
-    out.replaceChildren(node('strong','Unknown — the checklist has no supported answer.'), node('p','Try one of the topics above. For facts about an individual car, use Read the listing.'));
+    out.replaceChildren(node('strong','Unknown — the research has no supported answer.'), node('p','Try an example question above. For facts about an individual car, use Read the listing.'));
   }
   const trace = disclosure('How this answer was found');
   if (a.reason) trace.append(node('p',a.reason));

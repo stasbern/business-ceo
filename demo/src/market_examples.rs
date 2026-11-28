@@ -117,7 +117,7 @@ fn stale_on(today: NaiveDate) -> Result<bool, StatusCode> {
     let date = SNAPSHOT_DATE
         .parse::<NaiveDate>()
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok((today - date).num_days() > 30)
+    Ok(crate::possibly_stale_on(date, today))
 }
 fn stale_now() -> Result<bool, StatusCode> {
     stale_on(DateTime::<Utc>::from(SystemTime::now()).date_naive())

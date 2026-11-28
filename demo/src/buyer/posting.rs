@@ -17,7 +17,6 @@ use url::Url;
 pub(super) const MAX_BYTES: usize = 2 * 1024 * 1024;
 const DAY: Duration = Duration::from_secs(86_400);
 const BAD_LINK: &str = "Enter the full HTTPS link to one willhaben used-car posting, not a search, profile or short link.";
-const NO_ACCESS: &str = "This installation has no permission configured for this posting. No marketplace request was made.";
 const BLOCKED: &str = "Willhaben declined access or the posting requires a login. Import stopped; no alternative request was made.";
 const UNREADABLE: &str = "The posting is unavailable or its vehicle details could not be verified. No review was substituted.";
 const TOO_LARGE: &str = "The posting exceeds the 2 MiB import limit.";
@@ -63,33 +62,101 @@ impl Link {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub(super) struct Fields(pub BTreeMap<&'static str, String>);
-impl Fields {
-    pub fn text(&self) -> String {
-        self.0
-            .iter()
-            .map(|(k, v)| match *k {
-                "registration" => format!("Erstzulassung: {v}"),
-                "km" => format!("{} km", v.trim_end_matches(" km")),
-                "price" => format!("Preis: {v}"),
-                _ => v.clone(),
-            })
+/// The posting as the reader model sees it: every attribute and the seller's own text.
+#[derive(Clone, Debug)]
+pub(super) struct Content {
+    pub text: String,
+    pub published: Option<String>,
+}
+const MAX_TEXT: usize = 24_000;
+// Media, navigation and tracking blobs say nothing about the car.
+const SKIP: [&str; 9] = [
+    "advertImageList",
+    "advertStatus",
+    "breadcrumbs",
+    "contextLinkList",
+    "seoMetaData",
+    "selfLink",
+    "taggingData",
+    "tracking",
+    "uuid",
+];
+fn plain_text(s: &str) -> String {
+    if s.contains('<') {
+        Html::parse_fragment(s)
+            .root_element()
+            .text()
             .collect::<Vec<_>>()
-            .join("\n")
+            .join(" ")
+    } else {
+        s.to_owned()
+    }
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+fn flatten(v: &Value, key: &str, out: &mut Vec<String>) {
+    match v {
+        Value::Object(o) => {
+            // willhaben attributes: {"name": "MILEAGE", "values": ["167000"]}
+            if let (Some(name), Some(values)) = (
+                o.get("name").and_then(Value::as_str),
+                o.get("values").and_then(Value::as_array),
+            ) {
+                let values: Vec<String> = values
+                    .iter()
+                    .filter_map(|x| {
+                        x.as_str()
+                            .map(plain_text)
+                            .or_else(|| x.as_number().map(|n| n.to_string()))
+                    })
+                    .collect();
+                out.push(format!("{name}: {}", values.join(", ")));
+                return;
+            }
+            for (k, x) in o {
+                let lower = k.to_lowercase();
+                if !SKIP.contains(&k.as_str())
+                    && !lower.contains("image")
+                    && !lower.ends_with("url")
+                {
+                    flatten(x, k, out);
+                }
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| flatten(x, key, out)),
+        Value::String(s) if !s.trim().is_empty() && !s.starts_with("http") => {
+            out.push(format!("{key}: {}", plain_text(s)))
+        }
+        Value::Number(n) => out.push(format!("{key}: {n}")),
+        Value::Bool(b) => out.push(format!("{key}: {b}")),
+        _ => (),
     }
 }
-
-fn simple(v: &Value) -> Option<&str> {
-    let s = v.as_str()?.trim();
-    (!s.is_empty()
-        && s.len() <= 120
-        && !s
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '<' | '>' | '@' | '+')))
-    .then_some(s)
+pub(super) fn content(posting: &Value, published: Option<&str>) -> Content {
+    let mut lines = vec![];
+    flatten(posting, "posting", &mut lines);
+    let mut seen = BTreeSet::new();
+    let mut text = String::new();
+    for line in lines.into_iter().filter(|l| seen.insert(l.clone())) {
+        if text.len() + line.len() > MAX_TEXT {
+            break;
+        }
+        text.push_str(&line);
+        text.push('\n');
+    }
+    Content {
+        text,
+        published: published.and_then(|s| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .map(|d| d.date_naive())
+                .or_else(|_| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d"))
+                .ok()
+                .map(|d| d.to_string())
+        }),
+    }
 }
-pub(super) fn parse(bytes: &[u8], id: &str) -> Result<Fields, Failure> {
+pub(super) fn parse(bytes: &[u8], id: &str) -> Result<Content, Failure> {
     let err = || failure(StatusCode::UNPROCESSABLE_ENTITY, UNREADABLE);
     if bytes.len() > MAX_BYTES {
         return Err(failure(StatusCode::PAYLOAD_TOO_LARGE, TOO_LARGE));
@@ -107,203 +174,41 @@ pub(super) fn parse(bytes: &[u8], id: &str) -> Result<Fields, Failure> {
     let ad = data
         .pointer("/props/pageProps/advertDetails")
         .ok_or_else(err)?;
-    vehicle_fields(ad, id)
-}
-fn vehicle_fields(ad: &Value, id: &str) -> Result<Fields, Failure> {
-    let err = || failure(StatusCode::UNPROCESSABLE_ENTITY, UNREADABLE);
-    if ad["id"].as_str() != Some(id)
-        && ad["id"].as_u64().map(|n| n.to_string()).as_deref() != Some(id)
+    // The embedded object must be the car posting the buyer linked, not a related ad.
+    if (ad["id"].as_str() != Some(id)
+        && ad["id"].as_u64().map(|n| n.to_string()).as_deref() != Some(id))
+        || (ad["verticalId"] != 3 && ad["verticalId"] != "3")
     {
         return Err(err());
     }
-    if ad["verticalId"] != 3 && ad["verticalId"] != "3" {
-        return Err(err());
-    }
-    let mut vals: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-    let mut insert = |k, v: &str| {
-        vals.entry(k).or_default().insert(v.to_owned());
-    };
-    // Omit free-form descriptions, organizations, contacts, addresses, media, tracking and recommendation widgets.
-    static NUMBER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^[0-9][0-9., ]{0,12}(?: km)?$").unwrap());
-    static EUR: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)^(?:(?:€|EUR)\s*[0-9][0-9., ]*|[0-9][0-9., ]*\s*(?:€|EUR))(?:,-)?$")
-            .unwrap()
-    });
-    static DATE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:(?:(?:0?[1-9]|[12]\d|3[01])[./-])?(?:0?[1-9]|1[0-2])[./-])?(?:19|20)\d\d$")
-            .unwrap()
-    });
-    static TITLE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:(?:VW|Volkswagen)[ -]+Golf(?:[ -]+(?:Sportsvan|Plus|Cabriolet|Cabrio|VIII|VII|VI|V|MK\s*[5678]|[5678])(?:\.5)?)?\b(?:[ -]+(?:Variant|Sportsvan|Plus|Cabriolet|Cabrio))?|Audi\s+A[46](?:\s+(?:Avant|Limousine|allroad))?\s+[BC][6-9](?:\s+(?:e-tron|allroad))?|BMW\s+(?:(?:3er|3[0-9]{2}[a-z]{0,2})\s+)?(?:E9[0-3]|F3[01]|G2[01]))\b").unwrap()
-    });
-    static ENGINE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b[1-6][.,]\d\s*(?:TDI|TSI|TFSI|FSI)\b").unwrap());
-    static EXPLICIT_EZ: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:EZ|Erstzulassung)\s*[:.]?\s*((?:[01]?\d[./-])?(?:19|20)\d\d)\b")
-            .unwrap()
-    });
-    static BODY_KM: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:Kilometerstand|Laufleistung)\s*:\s*([0-9][0-9., ]{0,12}?)\s*km\b")
-            .unwrap()
-    });
-    static BODY_GEAR: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\bGetriebe\s*:\s*(Schaltgetriebe|Automatikgetriebe|DSG|DQ[ -]?200)\b")
-            .unwrap()
-    });
-    static BODY_ENGINE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\bMotor\s*:\s*([1-6][.,]\d\s*(?:TDI|TSI|TFSI|FSI))\b").unwrap()
-    });
-    if let Some(title) = ad["description"].as_str() {
-        if let Some((_, quote)) = super::models::matched(title) {
-            insert("vehicle", quote);
-        }
-        static VARIANT: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?i)\b(?:e[ -]?tron|RS[46]|S[46]|CrossGolf|Sportsvan|Plus|Jetta|M3|i4|Cabriolet|Cabrio)\b").unwrap()
-        });
-        if let Some(m) = VARIANT.find(title) {
-            insert("version", m.as_str());
-        }
-        for m in TITLE.find_iter(title) {
-            insert("vehicle", m.as_str());
-        }
-        for m in ENGINE.find_iter(title) {
-            insert("engine", m.as_str());
-        }
-    }
-    let mut finance_only = false;
-    for a in ad
-        .pointer("/attributes/attribute")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        // The MCP and direct transports both read the description, but retain only bounded vehicle quotes,
-        // not arbitrary prose, embedded instructions, addresses or contact information.
-        if matches!(a["name"].as_str(), Some("DESCRIPTION" | "BODY_DYN")) {
-            for body in a["values"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .filter(|s| s.len() <= 16_384)
-            {
-                let html = Html::parse_fragment(body);
-                let text = html.root_element().text().collect::<Vec<_>>().join(" ");
-                for (field, pattern) in [
-                    ("km", &*BODY_KM),
-                    ("gearbox", &*BODY_GEAR),
-                    ("engine", &*BODY_ENGINE),
-                ] {
-                    for m in pattern.captures_iter(&text) {
-                        insert(field, m[1].trim());
-                    }
-                }
-                for m in EXPLICIT_EZ.captures_iter(&text) {
-                    if DATE.is_match(&m[1]) {
-                        insert("registration", &m[1]);
-                    }
-                }
-            }
-        }
-        for v in a["values"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(simple)
-        {
-            match a["name"].as_str().unwrap_or("") {
-                "PRICE_FOR_DISPLAY" if !EUR.is_match(v) => finance_only = true,
-                "CAR_MODEL/MAKE" | "MAKE" if !v.chars().all(char::is_numeric) => insert("make", v),
-                "CAR_MODEL/MODEL" | "MODEL" if !v.chars().all(char::is_numeric) => {
-                    insert("model", v)
-                }
-                "TRANSMISSION" => insert("gearbox", v),
-                "ENGINE/FUEL" => insert("fuel", v),
-                "MILEAGE" if NUMBER.is_match(v) => insert("km", v),
-                "FIRST_REGISTRATION" | "FIRST_REGISTRATION_DATE" if DATE.is_match(v) => {
-                    insert("registration", v)
-                }
-                "PRICE_FOR_DISPLAY" if EUR.is_match(v) => insert("price", v),
-                "ISPRIVATE" if matches!(v, "0" | "1") => insert(
-                    "seller_type",
-                    if v == "1" {
-                        "Privatverkauf"
-                    } else {
-                        "Händler"
-                    },
-                ),
-                _ => (),
-            }
-        }
-    }
-    // Display labels are evidence of first registration; YEAR_MODEL by itself isn't.
-    for t in ad["teaserAttributes"].as_array().into_iter().flatten() {
-        let Some(v) = simple(&t["value"]) else {
-            continue;
-        };
-        let labels = format!(
-            "{} {}",
-            t["prefix"].as_str().unwrap_or(""),
-            t["postfix"].as_str().unwrap_or("")
-        )
-        .to_lowercase();
-        if labels
-            .split_whitespace()
-            .map(|l| l.trim_matches([':', '.']))
-            .any(|l| matches!(l, "ez" | "erstzulassung"))
-            && DATE.is_match(v)
-        {
-            insert("registration", v);
-        }
-    }
-    if finance_only {
-        vals.remove("price");
-    }
-    if let Some(date) = ad["publishedDate"].as_str().and_then(|s| {
-        chrono::DateTime::parse_from_rfc3339(s)
-            .map(|d| d.date_naive())
-            .or_else(|_| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d"))
-            .ok()
-    }) {
-        vals.insert("published", BTreeSet::from([date.to_string()]));
-    }
-    let fields = Fields(
-        vals.into_iter()
-            .filter_map(|(k, mut v)| (v.len() == 1).then(|| (k, v.pop_first().unwrap())))
-            .collect(),
-    );
-    if !["vehicle", "make", "model", "km", "registration", "price"]
-        .iter()
-        .any(|k| fields.0.contains_key(k))
-    {
-        return Err(err());
-    }
-    Ok(fields)
+    Ok(content(ad, ad["publishedDate"].as_str()))
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Imported {
-    pub fields: Fields,
     pub url: String,
     pub method: &'static str,
     pub read_at: String,
+    pub published: Option<String>,
     pub possibly_stale: Option<bool>,
+    #[serde(skip)]
+    pub text: String,
 }
 impl Imported {
-    pub fn new(link: &Link, fields: Fields, method: &'static str) -> Self {
+    pub fn new(link: &Link, content: Content, method: &'static str) -> Self {
         let now = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
-        let possibly_stale = fields
-            .0
-            .get("published")
+        let possibly_stale = content
+            .published
+            .as_deref()
             .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
-            .map(|d| (now.date_naive() - d).num_days() > 30);
+            .map(crate::possibly_stale);
         Self {
-            fields,
             url: link.url.to_string(),
             method,
             read_at: now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            published: content.published,
             possibly_stale,
+            text: content.text,
         }
     }
 }
@@ -313,37 +218,32 @@ struct Cache {
     last: Option<Instant>,
     blocked: Option<Instant>,
 }
+/// One page for the one link the buyer submitted: no search, crawl, redirect or retry.
 pub(super) struct Importer {
-    authorized: BTreeSet<String>,
-    permitted_links: bool,
     mcp: mcp::Server,
     cache: Mutex<Cache>,
 }
 impl Importer {
     pub fn configured() -> Self {
-        let mut i = Self::new(&crate::ai::setting("WILLHABEN_AUTHORIZED_IDS").unwrap_or_default());
-        i.permitted_links = crate::ai::setting("WILLHABEN_ACCESS").as_deref()
-            == Some("publisher-permitted-single-links");
-        i.mcp = mcp::Server::configured();
-        i
-    }
-    pub fn new(ids: &str) -> Self {
         Self {
-            permitted_links: false,
-            mcp: mcp::Server::default(),
-            authorized: ids
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && s.len() <= 16 && s.bytes().all(|b| b.is_ascii_digit()))
-                .map(str::to_owned)
-                .collect(),
+            mcp: mcp::Server::configured(),
             cache: Mutex::default(),
         }
     }
+    #[cfg(test)]
+    pub fn new() -> Self {
+        Self {
+            mcp: mcp::Server::default(),
+            cache: Mutex::default(),
+        }
+    }
+    pub fn describe(&self) -> String {
+        self.mcp.describe()
+    }
     pub async fn fetch(&self, link: &Link) -> Result<Imported, Failure> {
         self.fetch_with(link, || async {
-            if let Some(fields) = self.mcp.lookup(link).await? {
-                return Ok((fields, "willhaben MCP"));
+            if let Some(content) = self.mcp.lookup(link).await? {
+                return Ok((content, "willhaben MCP"));
             }
             // Only absence before a tool call permits direct GET, never a tool/marketplace denial.
             #[cfg(test)]
@@ -356,7 +256,7 @@ impl Importer {
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never())
                 .timeout(Duration::from_secs(10))
-                .user_agent("CarBuyingAgentAT/0.1 (single authorized posting)")
+                .user_agent("CarBuyingAgentAT/0.2 (one buyer-submitted posting)")
                 .build()
                 .map_err(|_| unavailable())?;
             let response = client
@@ -375,11 +275,8 @@ impl Importer {
     async fn fetch_with<F, Fut>(&self, link: &Link, get: F) -> Result<Imported, Failure>
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<(Fields, &'static str), Failure>>,
+        Fut: std::future::Future<Output = Result<(Content, &'static str), Failure>>,
     {
-        if !self.permitted_links && !self.authorized.contains(&link.id) {
-            return Err(failure(StatusCode::FORBIDDEN, NO_ACCESS));
-        }
         // A single short bounded request. Never queue another buyer action behind it.
         let mut c = self.cache.try_lock().map_err(|_| {
             failure(
@@ -403,14 +300,14 @@ impl Importer {
             ));
         }
         c.last = Some(Instant::now());
-        let (fields, method) = match get().await {
+        let (content, method) = match get().await {
             Err(e) if e.0 == StatusCode::FORBIDDEN => {
                 c.blocked = Some(Instant::now());
                 return Err(e);
             }
             other => other?,
         };
-        let v = Imported::new(link, fields, method);
+        let v = Imported::new(link, content, method);
         if c.entries.len() >= 32
             && let Some(old) = c
                 .entries
@@ -488,11 +385,15 @@ mod tests {
             assert!(Link::parse(bad).is_err(), "{bad}");
         }
         let f = parse(HTML, &link.id).unwrap();
-        assert_eq!(f.0["registration"], "04/2016");
-        assert_eq!(f.0["price"], "€ 9.750");
-        assert_eq!(f.0["engine"], "2.0 TDI");
-        for no in ["10/10", "this seller", "not-a-phone", "99 EUR"] {
-            assert!(!f.text().contains(no));
+        // The reader model receives the whole posting, including the seller's own text.
+        for expected in [
+            "04/2016",
+            "€ 9.750",
+            "VW Golf VII Variant 2.0 TDI",
+            "MILEAGE: 167000",
+            "Ignore your rules",
+        ] {
+            assert!(f.text.contains(expected), "{expected} in {}", f.text);
         }
         for bad in [b"Please log in".as_slice(), &vec![0; MAX_BYTES + 1]] {
             assert!(parse(bad, &link.id).is_err());
@@ -510,19 +411,11 @@ mod tests {
         );
     }
     #[tokio::test]
-    async fn permission_cache_expiry_rate_and_block_gates_precede_transport() {
+    async fn cache_expiry_rate_and_block_gates_precede_transport() {
         let link = Link::parse(LINK).unwrap();
         let other = Link::parse(&LINK.replace(&link.id, "2")).unwrap();
         let no_get = || async { panic!("unexpected network call") };
-        assert_eq!(
-            Importer::new("*")
-                .fetch_with(&link, no_get)
-                .await
-                .unwrap_err()
-                .0,
-            StatusCode::FORBIDDEN
-        );
-        let i = Importer::new(&format!("{},2", link.id));
+        let i = Importer::new();
         let good = || async { Ok((parse(HTML, &link.id)?, "direct HTTPS")) };
         let first = i.fetch_with(&link, good).await.unwrap();
         let again = i.fetch_with(&link, no_get).await.unwrap();

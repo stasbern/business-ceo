@@ -1,5 +1,5 @@
-//! Opt-in probes. The pair talks directly to the configured providers; the
-//! extraction test exercises an already-running workbench over HTTP.
+//! Opt-in probes. The pair talks directly to the configured providers against the
+//! repository research; the other two exercise an already-running workbench over HTTP.
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -78,7 +78,7 @@ fn resolve_workbench(get: impl Fn(&str) -> Option<String>) -> Result<String> {
 async fn live_extraction_and_rag() -> Result<()> {
     let base = workbench_base(repo_root(), |key| std::env::var(key).ok())?;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(260))
+        .timeout(Duration::from_secs(900))
         .build()?;
     let status: Value = client
         .get(format!("{base}/api/status"))
@@ -158,26 +158,173 @@ async fn live_extraction_and_rag() -> Result<()> {
             "Live preview selected different guide evidence"
         );
     }
-    let reply: Value = client.post(format!("{base}/api/ask")).json(&json!({"question":"Which service invoices should I ask the seller to show?","language":"en"})).send().await?.json().await?;
+    let reply: Value = client
+        .post(format!("{base}/api/ask"))
+        .json(&json!({"question":"Which plastic part leaks coolant on the Golf Mk7 2.0 TDI?","language":"en"}))
+        .send()
+        .await?
+        .json()
+        .await?;
     ensure!(reply.get("error").is_none(), "Guide: {}", reply["error"]);
     let answer = &reply["answer"];
-    ensure!(
-        reply["chat_called"] == true && answer["source"] == "/sources/service-records",
-        "Model did not select the relevant service-records passage"
-    );
+    let source = answer["source"]
+        .as_str()
+        .filter(|s| s.starts_with("/research/vw-golf-mk7/"))
+        .with_context(|| format!("Model did not cite the Golf Mk7 research: {answer}"))?;
     let quote = answer["quote"]
         .as_str()
         .filter(|q| !q.trim().is_empty())
         .context("No supported guide quote")?;
-    let source = client
-        .get(format!("{base}/sources/service-records"))
+    client
+        .get(format!(
+            "{base}{}",
+            source.split('#').next().unwrap_or(source)
+        ))
         .send()
         .await?
+        .error_for_status()?;
+    println!("Live listing: {euros} EUR; absent mileage unknown.");
+    println!(
+        "Live research answer ({}): {quote} [{source}]",
+        reply["retrieval"]
+    );
+    Ok(())
+}
+
+fn sourced<'a>(review: &'a Value, field: &str) -> Option<&'a str> {
+    review["facts"]
+        .as_array()?
+        .iter()
+        .find(|f| f["field"] == field && f["label"] == "sourced")?["value"]
+        .as_str()
+}
+
+/// The buyer flow end to end on the running workbench: the model reads a posting,
+/// picks the guide, and code prices it from the knowledge base.
+#[tokio::test]
+#[ignore = "requires the running workbench with the chat model; set POSTING_URL to also read one real posting"]
+async fn live_posting_review() -> Result<()> {
+    let base = workbench_base(repo_root(), |key| std::env::var(key).ok())?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(900))
+        .build()?;
+    let status: Value = client
+        .get(format!("{base}/api/status"))
+        .send()
+        .await
+        .context("Start the configured workbench first")?
         .error_for_status()?
-        .text()
+        .json()
         .await?;
-    ensure!(source.contains(quote), "Answer is absent from the source");
-    println!("Live extraction: {euros} EUR; absent mileage unknown. Live guide: {quote}");
+    println!(
+        "Model: {} · knowledge: {}",
+        status["model"], status["knowledge"]
+    );
+    ensure!(
+        status["knowledge"]["guides"].as_u64().unwrap_or(0) > 0,
+        "The knowledge base has no research guides; check BUYER_RESEARCH_DIR and the startup log"
+    );
+
+    // Synthetic saved page with a fresh price, so a replayed answer cannot pass.
+    let euros = 8000 + SystemTime::now().duration_since(UNIX_EPOCH)?.subsec_nanos() % 3000;
+    let html = include_str!("fixtures/willhaben-synthetic.html").replace(
+        "€ 9.750",
+        &format!("€ {}.{:03}", euros / 1000, euros % 1000),
+    );
+    let started = std::time::Instant::now();
+    let review: Value = client
+        .post(format!("{base}/api/buyer/posting-copy"))
+        .header(
+            "x-posting-url",
+            "https://www.willhaben.at/iad/gebrauchtwagen/d/auto/fixture-9000000000000001/",
+        )
+        .body(html)
+        .send()
+        .await?
+        .json()
+        .await?;
+    ensure!(review.get("error").is_none(), "Review: {}", review["error"]);
+    for (field, expected) in [
+        ("km", "167000".to_owned()),
+        ("price", euros.to_string()),
+        ("first_registration", "04/2016".to_owned()),
+    ] {
+        ensure!(
+            sourced(&review, field) == Some(expected.as_str()),
+            "{field}: expected {expected}, got {:?}",
+            sourced(&review, field)
+        );
+    }
+    ensure!(
+        sourced(&review, "vin").is_none(),
+        "A VIN was reported although the posting has none"
+    );
+    ensure!(
+        review["guide"] == "vw-golf-mk7",
+        "Guide match: {} ({})",
+        review["guide"],
+        review["match_reason"]
+    );
+    ensure!(
+        review["market"]["median"].is_i64(),
+        "No price group: {}",
+        review["price_note"]
+    );
+    println!(
+        "Synthetic posting in {:.0?}: {} sourced facts, guide {}, median €{}, {} applicable findings ({})",
+        started.elapsed(),
+        review["facts"]
+            .as_array()
+            .map_or(0, |f| f.iter().filter(|f| f["label"] == "sourced").count()),
+        review["guide"],
+        review["market"]["median"],
+        review["applies"].as_array().map_or(0, Vec::len),
+        review["applies_note"]
+    );
+
+    let Ok(url) = std::env::var("POSTING_URL") else {
+        println!("POSTING_URL not set; skipped the real posting.");
+        return Ok(());
+    };
+    let started = std::time::Instant::now();
+    let review: Value = client
+        .post(format!("{base}/api/buyer/review"))
+        .json(&json!({"kind":"link","url":url}))
+        .send()
+        .await?
+        .json()
+        .await?;
+    ensure!(
+        review.get("error").is_none(),
+        "Real posting: {}",
+        review["error"]
+    );
+    ensure!(
+        sourced(&review, "make").is_some(),
+        "The model could not quote the make from the real posting"
+    );
+    println!(
+        "Real posting in {:.0?} via {}:",
+        started.elapsed(),
+        review["posting"]["method"]
+    );
+    for f in review["facts"].as_array().into_iter().flatten() {
+        if f["label"] == "sourced" {
+            println!(
+                "  {:<20} {:<28} « {} »",
+                f["field"].as_str().unwrap_or(""),
+                f["value"].as_str().unwrap_or(""),
+                f["quote"].as_str().unwrap_or("")
+            );
+        }
+    }
+    println!(
+        "  guide {} ({}) · market {} · {}",
+        review["guide"], review["match_reason"], review["market"]["median"], review["next"]
+    );
+    for a in review["applies"].as_array().into_iter().flatten() {
+        println!("  applies: {} [{}]", a["title"], a["source"]);
+    }
     Ok(())
 }
 

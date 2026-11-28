@@ -12,13 +12,12 @@ use axum::{
     routing::get,
 };
 use car_buying_agent_at::snapshot::{SNAPSHOT, SNAPSHOT_DATE};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::Path as FsPath,
-    sync::{Arc, LazyLock},
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use surrealdb::{
@@ -147,10 +146,7 @@ impl Car {
         }
     }
     fn price_stale(&self) -> bool {
-        self.price_date().is_some_and(|d| {
-            (chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).date_naive() - d).num_days()
-                > 30
-        })
+        self.price_date().is_some_and(crate::possibly_stale)
     }
     fn handoff(&self) -> String {
         let mut lines = vec![
@@ -168,7 +164,12 @@ impl Car {
                     .unwrap_or_else(|| "unknown".into())
             ),
         ];
-        lines.push(match &self.example_id {Some(id)=>format!("FICTIONAL frozen example {id} · {SNAPSHOT_DATE}. Not market evidence."),None=>"Source: retained quotes from the buyer's submitted listing (not independently verified).".into()});
+        lines.push(match &self.example_id {
+            Some(id) => {
+                format!("FICTIONAL frozen example {id} · {SNAPSHOT_DATE}. Not market evidence.")
+            }
+            None => "Source: retained quotes from the buyer's submitted listing (not independently verified).".into(),
+        });
         for (k, v) in &self.facts {
             lines.push(format!("{k}: {v}"))
         }
@@ -223,7 +224,19 @@ impl Car {
         lines.join("\n") + "\n"
     }
     fn view(&self) -> Value {
-        json!({"car":self,"worksheet":worksheet::calculate(self),"next_card":self.current(),"total_cards":self.total(),"source":"/inspection-guide","price_date":self.price_date().map(|d|d.to_string()),"price_stale":self.price_stale(),"professional_check":self.needs_lift().then(||json!({"text":LIFT_CHECK,"source":OAMTC})),"export_url":format!("/api/cars/{}/handoff",self.id)})
+        json!({
+            "car": self,
+            "worksheet": worksheet::calculate(self),
+            "next_card": self.current(),
+            "total_cards": self.total(),
+            "source": "/inspection-guide",
+            "price_date": self.price_date().map(|d| d.to_string()),
+            "price_stale": self.price_stale(),
+            "professional_check": self
+                .needs_lift()
+                .then(|| json!({"text": LIFT_CHECK, "source": OAMTC})),
+            "export_url": format!("/api/cars/{}/handoff", self.id)
+        })
     }
     fn advance(&mut self, action: Action) -> Result<(), Failure> {
         match (self.stage, action) {
@@ -286,15 +299,6 @@ impl Car {
 // Only tightly bounded vehicle facts may cross the persistence boundary. Full
 // listing text, chat, arbitrary model strings, URLs and seller details never do.
 fn safe_facts(facts: &[Fact]) -> BTreeMap<String, String> {
-    static KM: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\A(?:[0-9]{1,6}|[0-9]{1,3}[. ][0-9]{3})\s?km\z").unwrap()
-    });
-    static ASK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"(?i)\A(?:[0-9]{1,7}|[0-9]{1,3}(?:[. ][0-9]{3}){1,2})(?:,[0-9]{2})?\s?(?:EUR|€)\z",
-        )
-        .unwrap()
-    });
     const MAKES: &[&str] = &[
         "Volkswagen",
         "VW",
@@ -319,24 +323,18 @@ fn safe_facts(facts: &[Fact]) -> BTreeMap<String, String> {
         "Citroën",
         "Suzuki",
     ];
-    facts
-        .iter()
-        .filter_map(|f| {
-            let q = f.quote.as_deref()?;
-            let ok = match f.field {
-                "year" => {
-                    q.len() == 4
-                        && q.bytes().all(|c| c.is_ascii_digit())
-                        && q.parse::<u16>()
-                            .is_ok_and(|year| (1886..=2099).contains(&year))
-                }
-                "make" => MAKES.iter().any(|m| m.to_lowercase() == q.to_lowercase()),
-                "km" => KM.is_match(q),
-                "price" => ASK.is_match(q),
-                _ => false,
-            };
-            ok.then(|| (f.field.to_owned(), q.to_owned()))
-        })
+    // Values were already checked against their posting quotes; store only normalized forms.
+    let make = Fact::get(facts, "make")
+        .filter(|q| MAKES.iter().any(|m| m.eq_ignore_ascii_case(q)))
+        .map(str::to_owned);
+    let year = Fact::registration_year(facts)
+        .filter(|y| (1886..=2099).contains(y))
+        .map(|y| y.to_string());
+    let km = Fact::number(facts, "km").map(|n| format!("{n} km"));
+    let price = Fact::number(facts, "price").map(|n| format!("{n} EUR"));
+    [("make", make), ("year", year), ("km", km), ("price", price)]
+        .into_iter()
+        .filter_map(|(k, v)| Some((k.to_owned(), v?)))
         .collect()
 }
 
@@ -622,9 +620,9 @@ async fn create(State(app): Shared, Json(input): Json<Intake>) -> Result<Json<Va
             "Enter 1 to 8000 characters of listing text.",
         ));
     }
-    let facts = app
+    let facts = super::chat(&app)?
         .agents
-        .extract(&input.text)
+        .read_posting(&input.text)
         .await
         .map_err(|e| agent_failure(&e, "Extraction failed. No car was saved."))?;
     Ok(Json(
@@ -709,9 +707,20 @@ async fn cost_source(
 }
 async fn list(State(app): Shared) -> Result<Json<Value>, Failure> {
     let cars = store(&app)?.list().await.map_err(storage_error)?;
-    Ok(Json(
-        json!({"cars":cars.iter().map(|c|json!({"id":c.id,"make":c.facts.get("make"),"mode":c.mode,"stage":c.stage,"answered":c.answers.len(),"fictional":c.example_id.is_some()})).collect::<Vec<_>>()}),
-    ))
+    let summaries: Vec<_> = cars
+        .iter()
+        .map(|c| {
+            json!({
+                "id": c.id,
+                "make": c.facts.get("make"),
+                "mode": c.mode,
+                "stage": c.stage,
+                "answered": c.answers.len(),
+                "fictional": c.example_id.is_some()
+            })
+        })
+        .collect();
+    Ok(Json(json!({"cars": summaries})))
 }
 async fn ask_guide(
     State(app): Shared,
@@ -743,7 +752,9 @@ async fn ask_guide(
         {
             g.clone()
         } else {
-            let g = Arc::new(app.guide.scoped(coverage).ok_or_else(missing)?);
+            let g = Arc::new(
+                crate::rag::Guide::scoped(app.encoder.clone(), coverage).ok_or_else(missing)?,
+            );
             *slot = Some((key, g.clone()));
             g
         }

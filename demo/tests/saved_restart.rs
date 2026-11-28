@@ -40,12 +40,9 @@ impl Workbench {
         catalog: &str,
         embedding_url: &str,
     ) -> Result<Self> {
-        let child = Command::new(env!("CARGO_BIN_EXE_car-agent-live"))
-            .current_dir(dir)
+        let mut command = Self::command(dir, owner);
+        command
             .env("MODEL_GUIDE_FILE", catalog)
-            .env("DEMO_CAR_DB", dir.join("cars.db"))
-            .env("DEMO_PORT", "0")
-            .env("DEMO_ACCOUNT", owner)
             .env("BASE_MODEL", "restart-test")
             .env("LLM_BASE_URL", provider)
             .env("LLM_API_KEY", "")
@@ -57,7 +54,20 @@ impl Workbench {
             .env("EMBEDDING_DIALECT", "llamacpp")
             .env("EMBEDDING_API_KEY", "")
             .env("EMBEDDING_QUERY_TEMPLATE", "{text}")
-            .env("EMBEDDING_DOCUMENT_TEMPLATE", "{text}")
+            .env("EMBEDDING_DOCUMENT_TEMPLATE", "{text}");
+        Self::launch(command)
+    }
+    fn command(dir: &Path, owner: &str) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_car-agent-live"));
+        command
+            .current_dir(dir)
+            .env("DEMO_CAR_DB", dir.join("cars.db"))
+            .env("DEMO_PORT", "0")
+            .env("DEMO_ACCOUNT", owner);
+        command
+    }
+    fn launch(mut command: Command) -> Result<Self> {
+        let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -97,6 +107,47 @@ async fn post_ok(http: &Client, url: &str, body: Value) -> Result<Value> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fictional_example_is_saved_and_inspected_with_no_model_configured() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut command = Workbench::command(dir.path(), "no-model");
+    for key in ["BASE_MODEL", "EMBEDDING_MODEL", "LLM_BASE_URL"] {
+        command.env_remove(key);
+    }
+    let app = Workbench::launch(command)?;
+    let http = Client::builder().timeout(Duration::from_secs(15)).build()?;
+    let status: Value = http
+        .get(format!("{}/api/status", app.base))
+        .send()
+        .await?
+        .json()
+        .await?;
+    ensure!(
+        status["model"].is_null() && status["saved_cars"] == true,
+        "{status}"
+    );
+    let created = post_ok(
+        &http,
+        &format!("{}/api/cars/from-example/golf-wien", app.base),
+        json!({}),
+    )
+    .await?;
+    let id = created["car"]["id"].as_str().context("car id")?;
+    let visit = post_ok(&http, &app.car(id), json!({"kind":"visit","revision":0})).await?;
+    ensure!(visit["next_card"]["id"] == "identity", "{visit}");
+    let extract = http
+        .post(format!("{}/api/cars", app.base))
+        .json(&json!({"text": "VW Golf VI, 2011", "mode": "daily"}))
+        .send()
+        .await?;
+    ensure!(
+        extract.status() == StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        extract.status()
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restart_after_three_cards_survives_offline_and_is_scoped_to_account_and_car() -> Result<()>
 {
     let dir = tempfile::tempdir()?;
@@ -104,7 +155,7 @@ async fn restart_after_three_cards_survives_offline_and_is_scoped_to_account_and
     let requests = count.clone();
     let mock=Router::new().route("/v1/chat/completions",post(move ||{let requests=requests.clone();async move {
         requests.fetch_add(1,Ordering::SeqCst);
-        let facts=json!({"facts":[{"field":"make","quote":"Skoda"},{"field":"price","quote":"5750 EUR"},{"field":"km","quote":"123.000 km"},{"field":"year","quote":"2014"},{"field":"location","quote":"Private address 123"},{"field":"photos","quote":"seller@example.test"}]});
+        let facts=json!({"facts":[{"field":"make","value":"Skoda","quote":"Skoda"},{"field":"price","value":"5750","quote":"5750 EUR"},{"field":"km","value":"123000","quote":"123.000 km"},{"field":"first_registration","value":"2014","quote":"2014"},{"field":"location","value":"Private address 123","quote":"Private address 123"},{"field":"warranty","value":"seller@example.test","quote":"seller@example.test"}]});
         Json(json!({"id":"mock","object":"chat.completion","created":1,"model":"restart-test","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":facts.to_string()}}],"usage":{"prompt_tokens":8,"completion_tokens":10,"total_tokens":18}}))
     }}));
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -146,7 +197,7 @@ async fn restart_after_three_cards_survives_offline_and_is_scoped_to_account_and
     assert_eq!(view["car"]["stage"], "visit_decision");
     assert_eq!(
         view["car"]["facts"],
-        json!({"make":"Skoda","year":"2014","price":"5750 EUR","km":"123.000 km"})
+        json!({"make":"Skoda","year":"2014","price":"5750 EUR","km":"123000 km"})
     );
     assert!(!view.to_string().contains("seller@example"));
     let handoff = http

@@ -13,10 +13,16 @@ pub struct SellerQuestion {
 const TEMPLATES: &[(&str, &str)] = &[
     ("km", "Wie hoch ist der aktuelle Kilometerstand?"),
     ("price", "Wie hoch ist der aktuelle Angebotspreis in Euro?"),
-    ("year", "Aus welchem Baujahr ist das Fahrzeug?"),
+    ("first_registration", "Wann war die Erstzulassung?"),
     ("make", "Von welcher Marke ist das Fahrzeug?"),
     ("model", "Um welches Modell handelt es sich genau?"),
     ("engine", "Welche Motorisierung hat das Fahrzeug?"),
+    (
+        "service_history",
+        "Gibt es ein Serviceheft oder Rechnungen zu den letzten Services?",
+    ),
+    ("pickerl_until", "Bis wann ist das §57a-Pickerl gültig?"),
+    ("accident_free", "Ist das Fahrzeug unfallfrei?"),
     ("version", "Um welche Ausstattungsvariante handelt es sich?"),
     (
         "location",
@@ -25,10 +31,6 @@ const TEMPLATES: &[(&str, &str)] = &[
     (
         "seller_type",
         "Verkaufen Sie das Fahrzeug privat oder gewerblich?",
-    ),
-    (
-        "photos",
-        "Könnten Sie mir aktuelle Fotos des Fahrzeugs schicken?",
     ),
 ];
 
@@ -48,6 +50,7 @@ mod tests {
     fn fact(field: &'static str, quote: Option<&str>) -> Fact {
         Fact {
             field,
+            value: quote.map(str::to_owned),
             quote: quote.map(str::to_owned),
             label: if quote.is_some() {
                 "sourced"
@@ -61,7 +64,7 @@ mod tests {
     fn asks_only_about_unknowns_in_priority_order_up_to_three() {
         let facts = [
             fact("engine", None),
-            fact("year", None),
+            fact("first_registration", None),
             fact("price", Some("6500 EUR")),
             fact("model", None),
             fact("km", None),
@@ -69,7 +72,7 @@ mod tests {
         let questions = draft(&facts);
         assert_eq!(
             questions.iter().map(|q| q.field).collect::<Vec<_>>(),
-            ["km", "year", "model"]
+            ["km", "first_registration", "model"]
         );
         assert!(questions[0].question_de.contains("Kilometerstand"));
     }

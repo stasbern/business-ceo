@@ -21,9 +21,15 @@ fn isolated_probe(root: &Path) -> Command {
         "EMBEDDING_API_KEY",
         "EMBEDDING_QUERY_TEMPLATE",
         "EMBEDDING_DOCUMENT_TEMPLATE",
+        "LLM_TIMEOUT_SECS",
+        "KB_DB",
     ] {
         cmd.env_remove(key);
     }
+    cmd.env(
+        "BUYER_RESEARCH_DIR",
+        super::repo_root().join("docs/research"),
+    );
     cmd.env("NO_PROXY", "localhost,127.0.0.1");
     cmd
 }
@@ -44,7 +50,13 @@ async fn standalone_pair_uses_two_dotenv_bases_without_any_workbench() -> Result
             assert_eq!(headers["authorization"], "Bearer fixture-chat-key");
             assert_eq!(body["model"], "inkling-fixture");
             events.send("chat").unwrap();
-            Json(json!({"object":"chat.completion","id":"fixture","created":1,"model":"inkling-fixture","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":json!({"id":"service-records","quote":"Ask the seller to show the service invoices available for this car."}).to_string()}}],"usage":{"prompt_tokens":8,"completion_tokens":4,"total_tokens":12}}))
+            // Quote the cooling row only if retrieval actually handed it over.
+            let user = body["messages"].as_array().unwrap().iter().rev().find(|m| m["role"] == "user").unwrap()["content"].clone();
+            let text = user.as_str().map(str::to_owned).unwrap_or_else(|| user[0]["text"].as_str().unwrap().to_owned());
+            let prompt: Value = serde_json::from_str(&text).unwrap();
+            let quote = "Plastic thermostat module goes brittle and leaks";
+            let id = prompt["passages"].as_array().unwrap().iter().find(|p| p["text"].as_str().unwrap().contains(quote)).map(|p| p["id"].clone());
+            Json(json!({"object":"chat.completion","id":"fixture","created":1,"model":"inkling-fixture","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":json!({"id":id,"quote":quote}).to_string()}}],"usage":{"prompt_tokens":8,"completion_tokens":4,"total_tokens":12}}))
         }
     }))).await?;
     let embed=serve(Router::new().route("/nomic/v1/embeddings",post(move |headers:HeaderMap,Json(body):Json<Value>| {
@@ -74,10 +86,15 @@ async fn standalone_pair_uses_two_dotenv_bases_without_any_workbench() -> Result
     let report: Value = serde_json::from_slice(&result.stdout)?;
     assert_eq!(report["ok"], true);
     assert_eq!(report["dimensions"], 2);
-    assert_eq!(report["answer"]["source"], "/sources/service-records");
+    assert!(
+        report["answer"]["source"]
+            .as_str()
+            .unwrap()
+            .starts_with("/research/vw-golf-mk7/known-faults#L")
+    );
     assert_eq!(
         [seen.try_recv()?, seen.try_recv()?, seen.try_recv()?],
-        ["documents", "query", "chat"]
+        ["query", "documents", "chat"]
     );
     assert!(seen.try_recv().is_err());
     for secret in ["fixture-chat-key", "fixture-embed-key"] {

@@ -2,6 +2,7 @@ mod ai;
 mod buyer;
 #[cfg(feature = "saved-cars")]
 mod cars;
+mod kb;
 mod market_examples;
 mod model_guides;
 #[cfg(test)]
@@ -13,13 +14,16 @@ use ai::{Agents, connect, setting};
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Request, State},
+    extract::{DefaultBodyLimit, Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
-use rag::{Encoder, Guide};
+use kb::Kb;
+use rag::Encoder;
+#[cfg(feature = "saved-cars")]
+use rag::Guide;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -28,8 +32,13 @@ struct App {
     model_guides: Arc<model_guides::Catalog>,
     #[cfg(feature = "saved-cars")]
     cars: Option<cars::Store>,
+    chat: Option<Chat>,
+    kb: Arc<Kb>,
+    encoder: Option<Arc<Encoder>>,
+}
+/// The configured chat model. Absent, the workbench still serves everything that needs no model.
+struct Chat {
     agents: Arc<Agents>,
-    guide: Guide,
     model: String,
     mode: String,
 }
@@ -37,6 +46,22 @@ type Shared = State<Arc<App>>;
 type Failure = (StatusCode, Json<Value>);
 fn failure(status: StatusCode, message: &'static str) -> Failure {
     (status, Json(json!({"error":message})))
+}
+fn chat(app: &App) -> Result<&Chat, Failure> {
+    app.chat.as_ref().ok_or_else(|| {
+        failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "No chat model is configured. Set LLM_BASE_URL and BASE_MODEL in the repository-root .env and restart.",
+        )
+    })
+}
+/// Dated asking prices and postings are flagged as possibly out of date after 30 days.
+fn possibly_stale(date: chrono::NaiveDate) -> bool {
+    let today = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).date_naive();
+    possibly_stale_on(date, today)
+}
+fn possibly_stale_on(date: chrono::NaiveDate, today: chrono::NaiveDate) -> bool {
+    (today - date).num_days() > 30
 }
 
 #[derive(Deserialize)]
@@ -50,13 +75,14 @@ struct Question {
 }
 
 async fn listing(State(app): Shared, Json(input): Json<Listing>) -> Result<Json<Value>, Failure> {
-    if input.text.trim().is_empty() || input.text.chars().count() > 8000 {
+    if input.text.trim().is_empty() || input.text.chars().count() > 24_000 {
         return Err(failure(
             StatusCode::BAD_REQUEST,
-            "Enter 1 to 8000 characters of listing text.",
+            "Enter 1 to 24,000 characters of listing text.",
         ));
     }
-    let facts = app.agents.extract(&input.text).await.map_err(|e| {
+    let chat = chat(&app)?;
+    let facts = chat.agents.read_posting(&input.text).await.map_err(|e| {
         agent_failure(&e, "Extraction failed. Check the endpoint, model ID, key, and extraction mode. No sample output was substituted.")
     })?;
     let seller_questions = seller::draft(&facts);
@@ -69,24 +95,17 @@ async fn listing(State(app): Shared, Json(input): Json<Listing>) -> Result<Json<
     };
     #[cfg(not(feature = "saved-cars"))]
     let preview_id: Option<String> = None;
-    Ok(Json(
-        json!({"model":app.model,"facts":facts,"source":"submitted listing","seller_questions":seller_questions,"model_checks":model_checks,"preview_id":preview_id}),
-    ))
+    Ok(Json(json!({
+        "model": chat.model,
+        "facts": facts,
+        "source": "submitted listing",
+        "seller_questions": seller_questions,
+        "model_checks": model_checks,
+        "preview_id": preview_id
+    })))
 }
 
-async fn ask(State(app): Shared, Json(input): Json<Question>) -> Result<Json<Value>, Failure> {
-    answer_index(&app, &app.guide, &input).await
-}
-async fn answer_index(app: &App, guide: &Guide, input: &Question) -> Result<Json<Value>, Failure> {
-    query_guide(&app.agents, &app.model, guide, input).await
-}
-
-async fn query_guide(
-    agents: &Agents,
-    model: &str,
-    guide: &Guide,
-    input: &Question,
-) -> Result<Json<Value>, Failure> {
+fn valid_question(input: &Question) -> Result<(), Failure> {
     if input.question.trim().is_empty()
         || input.question.chars().count() > 1000
         || !matches!(input.language.as_str(), "en" | "de")
@@ -96,13 +115,62 @@ async fn query_guide(
             "Enter a question (1–1000 characters) and choose en or de.",
         ));
     }
+    Ok(())
+}
+fn retrieval(kb: &Kb) -> &'static str {
+    if kb.status().embedded > 0 {
+        "BM25 + vector (RRF) over the research knowledge base"
+    } else {
+        "BM25 over the research knowledge base"
+    }
+}
+
+/// A question across every research guide: hybrid retrieval, then a verbatim quote.
+async fn ask(State(app): Shared, Json(input): Json<Question>) -> Result<Json<Value>, Failure> {
+    valid_question(&input)?;
+    let chat = chat(&app)?;
+    let hits = app.kb.search(&input.question, None, 6).await.map_err(|_| {
+        failure(
+            StatusCode::BAD_GATEWAY,
+            "Research retrieval failed. Check the embedding service, or the startup log for the knowledge base.",
+        )
+    })?;
+    let refs: Vec<_> = hits.iter().collect();
+    let answer = chat
+        .agents
+        .answer(&input.question, &input.language, &refs)
+        .await
+        .map_err(|e| {
+            agent_failure(
+                &e,
+                "Guide chat failed. Check your chat endpoint, model ID and key.",
+            )
+        })?;
+    Ok(Json(json!({
+        "answer": answer,
+        "retrieval": retrieval(&app.kb),
+        "embedding_model": app.kb.embedder(),
+        "retrieved": hits.iter().map(|p| &p.id).collect::<Vec<_>>(),
+        "chat_called": !hits.is_empty(),
+        "model": chat.model
+    })))
+}
+#[cfg(feature = "saved-cars")]
+async fn answer_index(app: &App, guide: &Guide, input: &Question) -> Result<Json<Value>, Failure> {
+    query_guide(chat(app)?, guide, input).await
+}
+
+#[cfg(feature = "saved-cars")]
+async fn query_guide(chat: &Chat, guide: &Guide, input: &Question) -> Result<Json<Value>, Failure> {
+    valid_question(input)?;
     let hits = guide.search(&input.question).await.map_err(|_| {
         failure(
             StatusCode::BAD_GATEWAY,
             "Embedding retrieval unavailable. Check the configured embedding service and model.",
         )
     })?;
-    let answer = agents
+    let answer = chat
+        .agents
         .answer(&input.question, &input.language, &hits)
         .await
         .map_err(|e| {
@@ -111,70 +179,153 @@ async fn query_guide(
                 "Guide chat failed. Check your chat endpoint, model ID and key.",
             )
         })?;
-    Ok(Json(
-        json!({"answer":answer,"retrieval":guide.method(),"embedding_model":guide.embedding_model(),"dimensions":guide.dimensions(),"retrieved":hits.iter().map(|p| &p.id).collect::<Vec<_>>(),"chat_called":!hits.is_empty(),"model":model}),
-    ))
+    Ok(Json(json!({
+        "answer": answer,
+        "retrieval": guide.method(),
+        "embedding_model": guide.embedding_model(),
+        "dimensions": guide.dimensions(),
+        "retrieved": hits.iter().map(|p| &p.id).collect::<Vec<_>>(),
+        "chat_called": !hits.is_empty(),
+        "model": chat.model
+    })))
 }
 
-// User-triggered test, not a startup probe. Only bundled public checklist text is sent.
+// User-triggered test, not a startup probe. Only research guide text is sent.
 async fn model_check(State(app): Shared, Json(_): Json<Empty>) -> Result<Json<Value>, Failure> {
-    check_pair(&app.agents, &app.model, &app.guide).await
+    let Some(chat) = &app.chat else {
+        return Ok(Json(json!({
+            "ok": false,
+            "reason": "No chat model configured. Set LLM_BASE_URL and BASE_MODEL and restart. Neither model was called."
+        })));
+    };
+    check_pair(chat, app.encoder.as_deref(), &app.kb).await
 }
 
-async fn check_pair(agents: &Agents, model: &str, guide: &Guide) -> Result<Json<Value>, Failure> {
-    let Some(embedding) = guide.embedding_model() else {
+const PAIR_QUESTION: &str = "Which plastic part leaks coolant on the Golf Mk7 2.0 TDI?";
+/// Nomic re-ranks Golf Mk7 research passages for a fixed question; Inkling must quote the cooling fault.
+async fn check_pair(
+    chat: &Chat,
+    encoder: Option<&Encoder>,
+    kb: &Kb,
+) -> Result<Json<Value>, Failure> {
+    let Some(encoder) = encoder else {
         return Ok(Json(
             json!({"ok":false,"reason":"No embedding model configured. Set EMBEDDING_MODEL to its served ID and restart. Neither model was called."}),
         ));
     };
-    let Json(r) = query_guide(
-        agents,
-        model,
-        guide,
-        &Question {
-            question: "Which service invoices should I ask the seller to show?".into(),
-            language: "en".into(),
+    let unavailable = |_| {
+        failure(
+            StatusCode::BAD_GATEWAY,
+            "Embedding call failed. Check EMBEDDING_BASE_URL and EMBEDDING_MODEL.",
+        )
+    };
+    let mut hits = kb
+        .search_text(PAIR_QUESTION, Some("vw-golf-mk7"), 8)
+        .await
+        .map_err(|_| {
+            failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The knowledge base could not be read.",
+            )
+        })?;
+    if hits.is_empty() {
+        return Ok(Json(
+            json!({"ok":false,"reason":"The Golf Mk7 research guide is not in the knowledge base, so there is nothing to check against."}),
+        ));
+    }
+    let query = encoder
+        .embed_query(PAIR_QUESTION)
+        .await
+        .map_err(unavailable)?;
+    let docs: Vec<_> = hits
+        .iter()
+        .map(|p| (p.title.clone(), p.en.clone()))
+        .collect();
+    let vectors = encoder.embed_documents(&docs).await.map_err(unavailable)?;
+    let cosine = |v: &[f64]| {
+        let dot: f64 = v.iter().zip(&query).map(|(a, b)| a * b).sum();
+        dot / (v.iter().map(|x| x * x).sum::<f64>().sqrt()
+            * query.iter().map(|x| x * x).sum::<f64>().sqrt())
+    };
+    let mut ranked: Vec<_> = hits
+        .drain(..)
+        .zip(vectors.iter().map(|v| cosine(v)))
+        .collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let top: Vec<_> = ranked.iter().take(4).map(|(p, _)| p).collect();
+    let answer = chat
+        .agents
+        .answer(PAIR_QUESTION, "en", &top)
+        .await
+        .map_err(|e| {
+            agent_failure(
+                &e,
+                "Chat call failed. Check LLM_BASE_URL, BASE_MODEL and key.",
+            )
+        })?;
+    let ok = answer
+        .source
+        .as_deref()
+        .is_some_and(|s| s.starts_with("/research/vw-golf-mk7/known-faults"))
+        && answer
+            .quote
+            .as_deref()
+            .is_some_and(|q| q.to_lowercase().contains("thermostat"));
+    Ok(Json(json!({
+        "ok": ok,
+        "reason": if ok {
+            "Embedding ranking and a source-checked chat answer passed."
+        } else {
+            "Could not verify the thermostat answer from both models."
         },
-    )
-    .await?;
-    let ok = r["chat_called"] == true
-        && r["answer"]["source"] == "/sources/service-records"
-        && r["dimensions"].as_u64().unwrap_or(0) > 0;
-    Ok(Json(
-        json!({"ok":ok,"reason":if ok{"Embedding search and a source-checked chat answer passed."}else{"Could not verify a service-records answer from both models."},"model":model,"embedding_model":embedding,"dimensions":r["dimensions"],"answer":r["answer"]}),
-    ))
+        "model": chat.model,
+        "embedding_model": encoder.name(),
+        "dimensions": query.len(),
+        "answer": answer
+    })))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
 
-async fn source(State(app): Shared, Path(id): Path<String>) -> Result<String, StatusCode> {
-    let p = app
-        .guide
-        .docs
-        .iter()
-        .find(|p| p.id == id)
-        .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(format!(
-        "{}\nProject-authored demo guide · sourced, not official guidance\n\nEN: {}\n\nDE: {}",
-        p.title, p.en, p.de
-    ))
-}
-
-// Browsing a source note must not run a search, initialize embeddings, or call chat.
-async fn checklist_topics(State(app): Shared) -> Json<Vec<Value>> {
-    Json(
-        app.guide
-            .docs
+// Browsing the guide list makes no model or embedding call.
+async fn research_topics(State(app): Shared) -> Result<Json<Vec<Value>>, Failure> {
+    let guides = app.kb.guides().await.map_err(|_| {
+        failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The knowledge base could not be read.",
+        )
+    })?;
+    Ok(Json(
+        guides
             .iter()
-            .map(|p| {
+            .map(|g| {
+                let (source, en, de, example_en, example_de) = if g.kind == "generation" {
+                    let v = g.vehicle();
+                    (
+                        format!("/research/{}/at-a-glance", g.id),
+                        format!("{v}: market prices, known faults, viewing checks, walk-away costs, recalls and running costs."),
+                        format!("{v}: Marktpreise, bekannte Mängel, Besichtigungs-Checks, Kosten und Rückrufe (englischer Leitfaden)."),
+                        format!("What should I check at a viewing of the {v}?"),
+                        format!("Worauf sollte ich bei der Besichtigung eines {v} achten?"),
+                    )
+                } else {
+                    (
+                        format!("/research/{}/inputs", g.id),
+                        "How to confirm an exact replacement part.".into(),
+                        "Wie man ein exaktes Ersatzteil bestätigt (englischer Leitfaden).".into(),
+                        "What do I need to confirm an exact part number?".into(),
+                        "Was brauche ich, um eine genaue Teilenummer zu bestätigen?".into(),
+                    )
+                };
                 json!({
-                    "title":p.title, "source":format!("/sources/{}",p.id), "example":p.example,
-                    "note":{"en":p.en,"de":p.de}
+                    "title": g.title, "source": source,
+                    "example": {"en": example_en, "de": example_de},
+                    "note": {"en": en, "de": de}
                 })
             })
             .collect(),
-    )
+    ))
 }
 
 async fn local_only(req: Request, next: Next) -> Response {
@@ -206,7 +357,7 @@ fn agent_failure(error: &anyhow::Error, generic: &'static str) -> Failure {
     if error.is::<tokio::time::error::Elapsed>() {
         failure(
             StatusCode::GATEWAY_TIMEOUT,
-            "Model request exceeded 120 seconds. Check model load and inference speed.",
+            "The model request timed out. Check model load and inference speed, or raise LLM_TIMEOUT_SECS.",
         )
     } else if error.is::<serde_json::Error>() {
         failure(
@@ -223,9 +374,14 @@ async fn status(State(app): Shared) -> Json<Value> {
     let saved = app.cars.is_some();
     #[cfg(not(feature = "saved-cars"))]
     let saved = false;
-    Json(
-        json!({"model":app.model,"embedding_model":app.guide.embedding_model(),"extraction":app.mode,"retrieval":app.guide.method(),"passages":app.guide.docs.len(),"saved_cars":saved}),
-    )
+    Json(json!({
+        "model": app.chat.as_ref().map(|c| &c.model),
+        "embedding_model": app.kb.embedder(),
+        "extraction": app.chat.as_ref().map(|c| &c.mode),
+        "retrieval": retrieval(&app.kb),
+        "knowledge": app.kb.status(),
+        "saved_cars": saved
+    }))
 }
 
 fn routes(app: App) -> Router {
@@ -268,7 +424,7 @@ fn routes(app: App) -> Router {
         )
         .route("/api/listing", post(listing))
         .route("/api/ask", post(ask))
-        .route("/api/guide/topics", get(checklist_topics))
+        .route("/api/guide/topics", get(research_topics))
         .route("/api/examples", get(market_examples::examples))
         .route(
             "/market-examples.js",
@@ -280,7 +436,6 @@ fn routes(app: App) -> Router {
             }),
         )
         .route("/example-sources/{id}", get(market_examples::source))
-        .route("/sources/{id}", get(source))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn(local_only))
         .with_state(Arc::new(app))
@@ -300,12 +455,101 @@ async fn main() -> Result<()> {
         Err(_) => anyhow::bail!("Invalid .env configuration (values suppressed)"),
     }
     let research_dir = setting("BUYER_RESEARCH_DIR").unwrap_or_else(|| "docs/research".into());
-    if !check_only && setting("BASE_MODEL").is_none() && setting("EMBEDDING_MODEL").is_none() {
-        let guide = Guide::new(None).await?;
-        let buyer = buyer::routes(std::path::Path::new(&research_dir), &guide, None);
-        let info=Router::new().route("/workbench",get(||async{Html("<meta charset=utf-8><title>Advanced tools</title><p>The advanced workbench needs a configured chat endpoint. The buyer review works without one.</p><a href='/'>Return to buyer review</a>")})).layer(middleware::from_fn(local_only));
-        return serve_ui(buyer.merge(info), "local research · no AI configured").await;
+    let research_dir = std::path::Path::new(&research_dir);
+    if check_only {
+        // Same providers and citation check as the browser, on a throwaway knowledge base,
+        // so a running workbench (which locks data/kb.db) is not needed or disturbed.
+        let (chat, encoder) = configure_models(true)?;
+        let scratch = std::env::temp_dir().join(format!("car-agent-check-{}", std::process::id()));
+        let kb = Kb::open(&scratch, None).await?;
+        kb.sync(research_dir).await?;
+        let result = check_pair(&chat, encoder.as_ref(), &kb).await;
+        drop(kb);
+        let _ = std::fs::remove_dir_all(&scratch);
+        let Json(report) = result.map_err(|(_, Json(body))| {
+            anyhow::anyhow!(
+                "{}",
+                body["error"].as_str().unwrap_or("Provider check failed")
+            )
+        })?;
+        anyhow::ensure!(
+            report["ok"] == true,
+            "{}",
+            report["reason"].as_str().unwrap_or("Pair check failed")
+        );
+        println!("{report}");
+        return Ok(());
     }
+    let (chat, encoder) = if setting("BASE_MODEL").is_some() || setting("EMBEDDING_MODEL").is_some()
+    {
+        let (chat, encoder) = configure_models(false)?;
+        (Some(chat), encoder.map(Arc::new))
+    } else {
+        (None, None)
+    };
+    let kb_path = setting("KB_DB").unwrap_or_else(|| "data/kb.db".into());
+    let kb = Arc::new(Kb::open(std::path::Path::new(&kb_path), encoder.clone()).await?);
+    let report = kb.sync(research_dir).await?;
+    let shown = std::path::absolute(research_dir).unwrap_or_else(|_| research_dir.to_owned());
+    eprintln!(
+        "Knowledge base {kb_path}: {} guides, {} passages from {} ({} embedded)",
+        report.guides,
+        report.chunks,
+        shown.display(),
+        report.embedded
+    );
+    for problem in &report.problems {
+        eprintln!("Research warning: {problem}");
+    }
+    if encoder.is_some() && report.embedded < report.chunks {
+        let kb = kb.clone();
+        tokio::spawn(async move {
+            match kb.embed_missing().await {
+                Ok(n) => eprintln!("Knowledge base: embedded {n} passages; vector search is on."),
+                Err(e) => {
+                    kb.embedding_failed("see the startup log");
+                    eprintln!(
+                        "Knowledge base: embedding failed ({e}); keyword search still works."
+                    );
+                }
+            }
+        });
+    }
+    let model_guides = Arc::new(model_guides::Catalog::load(
+        setting("MODEL_GUIDE_FILE")
+            .as_deref()
+            .map(std::path::Path::new),
+    )?);
+    #[cfg(feature = "saved-cars")]
+    let cars = Some(
+        cars::Store::open(
+            std::path::Path::new(&setting("DEMO_CAR_DB").unwrap_or_else(|| "data/cars.db".into())),
+            setting("DEMO_ACCOUNT").unwrap_or_else(|| "local-buyer".into()),
+        )
+        .await?,
+    );
+    let buyer = buyer::routes(kb.clone(), chat.as_ref().map(|c| c.agents.clone()));
+    let description = match &chat {
+        Some(c) => format!(
+            "model: {} · {} · chat connection tested on first request",
+            c.model,
+            retrieval(&kb)
+        ),
+        None => "local research · no AI configured".into(),
+    };
+    let router = routes(App {
+        #[cfg(feature = "saved-cars")]
+        cars,
+        model_guides,
+        chat,
+        kb,
+        encoder,
+    });
+    serve_ui(buyer.merge(router), &description).await
+}
+
+/// Chat agents and the optional embedding encoder from the environment.
+fn configure_models(check_only: bool) -> Result<(Chat, Option<Encoder>)> {
     let url = setting("LLM_BASE_URL")
         .context("Set LLM_BASE_URL to your local OpenAI-compatible /v1 endpoint")?;
     let name = setting("BASE_MODEL")
@@ -353,61 +597,14 @@ async fn main() -> Result<()> {
     } else {
         None
     };
-    let guide = Guide::new(encoder)
-        .await
-        .context("Cannot initialize the bundled guide")?;
-    if check_only {
-        // Same providers and citation check as the browser; no workbench HTTP request,
-        // database, model-guide pack, or listening port is needed.
-        let Json(report) =
-            check_pair(&agents, &name, &guide)
-                .await
-                .map_err(|(_, Json(body))| {
-                    anyhow::anyhow!(
-                        "{}",
-                        body["error"].as_str().unwrap_or("Provider check failed")
-                    )
-                })?;
-        anyhow::ensure!(
-            report["ok"] == true,
-            "{}",
-            report["reason"].as_str().unwrap_or("Pair check failed")
-        );
-        println!("{report}");
-        return Ok(());
-    }
-    let model_guides = Arc::new(model_guides::Catalog::load(
-        setting("MODEL_GUIDE_FILE")
-            .as_deref()
-            .map(std::path::Path::new),
-    )?);
-    #[cfg(feature = "saved-cars")]
-    let cars = Some(
-        cars::Store::open(
-            std::path::Path::new(&setting("DEMO_CAR_DB").unwrap_or_else(|| "data/cars.db".into())),
-            setting("DEMO_ACCOUNT").unwrap_or_else(|| "local-buyer".into()),
-        )
-        .await?,
-    );
-    let buyer = buyer::routes(
-        std::path::Path::new(&research_dir),
-        &guide,
-        Some(agents.clone()),
-    );
-    let description = format!(
-        "model: {name} · {} · chat connection tested on first request",
-        guide.method()
-    );
-    let router = routes(App {
-        #[cfg(feature = "saved-cars")]
-        cars,
-        model_guides,
-        agents,
-        guide,
-        model: name,
-        mode,
-    });
-    serve_ui(buyer.merge(router), &description).await
+    Ok((
+        Chat {
+            agents,
+            model: name,
+            mode,
+        },
+        encoder,
+    ))
 }
 
 async fn serve_ui(router: Router, description: &str) -> Result<()> {

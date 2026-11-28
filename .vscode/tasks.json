@@ -61,10 +61,20 @@
 		},
 		{
 			"label": "Verify live Inkling + Nomic",
-			"detail": "Direct provider check using the repository-root .env. No running workbench required.",
+			"detail": "Direct provider check using the repository-root .env and docs/research. No running workbench required.",
 			"type": "process",
 			"command": "cargo",
 			"args": ["test", "--locked", "--manifest-path", "demo/Cargo.toml", "--test", "live_inkling", "live_inkling_and_nomic_pair", "--", "--ignored", "--nocapture"],
+			"options": { "cwd": "${workspaceFolder}" },
+			"group": "test",
+			"problemMatcher": []
+		},
+		{
+			"label": "Verify live posting review (running workbench)",
+			"detail": "Start 'Run local AI workbench' first. Reads the synthetic posting with the chat model; set POSTING_URL in the environment to also read one real willhaben posting.",
+			"type": "process",
+			"command": "cargo",
+			"args": ["test", "--locked", "--manifest-path", "demo/Cargo.toml", "--test", "live_inkling", "live_", "--", "--ignored", "--nocapture", "--skip", "live_inkling_and_nomic_pair", "--test-threads", "1"],
 			"options": { "cwd": "${workspaceFolder}" },
 			"group": "test",
 			"problemMatcher": []

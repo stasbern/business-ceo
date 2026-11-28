@@ -1,0 +1,142 @@
+-- Knowledge base built from docs/research. One guide's rows are replaced whenever its file hash changes.
+-- Typed tables feed code (prices, checks, verdicts); `chunk` feeds retrieval and cited model answers.
+
+DEFINE ANALYZER IF NOT EXISTS kb_text TOKENIZERS blank, class, punct FILTERS lowercase, ascii;
+
+-- One Markdown source. kind: generation = "Buying Guide: <make> <model> <generation> (<years>)", playbook = procedure.
+DEFINE TABLE IF NOT EXISTS guide SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS kind ON guide TYPE string ASSERT $value IN ["generation", "playbook"];
+DEFINE FIELD IF NOT EXISTS file ON guide TYPE string;
+DEFINE FIELD IF NOT EXISTS sha256 ON guide TYPE string;
+DEFINE FIELD IF NOT EXISTS title ON guide TYPE string;
+DEFINE FIELD IF NOT EXISTS byline ON guide TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS make ON guide TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS model ON guide TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS generation ON guide TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS first_year ON guide TYPE option<int>;
+-- NONE while the generation is still sold ("2019–present").
+DEFINE FIELD IF NOT EXISTS last_year ON guide TYPE option<int>;
+-- Observation date of the market price bands ("saved 28 Nov 2026"), not the byline.
+DEFINE FIELD IF NOT EXISTS market_observed ON guide TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS problems ON guide TYPE array<string>;
+
+-- Raw section lines, for citations (/research/<guide>/<section>#L<line>).
+DEFINE TABLE IF NOT EXISTS section SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS guide ON section TYPE record<guide>;
+DEFINE FIELD IF NOT EXISTS key ON section TYPE string;
+DEFINE FIELD IF NOT EXISTS heading ON section TYPE string;
+DEFINE FIELD IF NOT EXISTS start ON section TYPE int;
+DEFINE FIELD IF NOT EXISTS lines ON section TYPE array<string>;
+DEFINE INDEX IF NOT EXISTS section_key ON section FIELDS guide, key UNIQUE;
+
+-- Every typed row keeps its guide, source line and the guide's evidence label
+-- (Verified, Sourced, Unknown, Rejected) where the table has one.
+
+-- "At a glance": generation, years, body styles, not covered, overlap years.
+DEFINE TABLE IF NOT EXISTS fact SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS guide ON fact TYPE record<guide>;
+DEFINE FIELD IF NOT EXISTS line ON fact TYPE int;
+DEFINE FIELD IF NOT EXISTS label ON fact TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS fact ON fact TYPE string;
+DEFINE FIELD IF NOT EXISTS value ON fact TYPE string;
+
+DEFINE TABLE IF NOT EXISTS engine SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS guide ON engine TYPE record<guide>;
+DEFINE FIELD IF NOT EXISTS line ON engine TYPE int;
+DEFINE FIELD IF NOT EXISTS label ON engine TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS name ON engine TYPE string;
+DEFINE FIELD IF NOT EXISTS power_years ON engine TYPE string;
+DEFINE FIELD IF NOT EXISTS gearboxes ON engine TYPE string;
+DEFINE FIELD IF NOT EXISTS verdict ON engine TYPE string;
+
+-- Asking-price bands. basis: year_and_mileage (joint table), registration_year, mileage.
+-- low/median/high are EUR (p25, median, p75); NONE when the guide withholds them.
+DEFINE TABLE IF NOT EXISTS price_band SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS guide ON price_band TYPE record<guide>;
+DEFINE FIELD IF NOT EXISTS line ON price_band TYPE int;
+DEFINE FIELD IF NOT EXISTS basis ON price_band TYPE string ASSERT $value IN ["year_and_mileage", "registration_year", "mileage"];
+DEFINE FIELD IF NOT EXISTS group_label ON price_band TYPE string;
+DEFINE FIELD IF NOT EXISTS year_from ON price_band TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS year_to ON price_band TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS mileage_band ON price_band TYPE string;
+DEFINE FIELD IF NOT EXISTS low_eur ON price_band TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS median_eur ON price_band TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS high_eur ON price_band TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS n ON price_band TYPE int;
+DEFINE INDEX IF NOT EXISTS price_band_guide ON price_band FIELDS guide, basis;
+
+DEFINE TABLE IF NOT EXISTS reliability SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS guide ON reliability TYPE record<guide>;
+DEFINE FIELD IF NOT EXISTS line ON reliability TYPE int;
+DEFINE FIELD IF NOT EXISTS label ON reliability TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS source ON reliability TYPE string;
+DEFINE FIELD IF NOT EXISTS measures ON reliability TYPE string;
+DEFINE FIELD IF NOT EXISTS result ON reliability TYPE string;
+
+DEFINE TABLE IF NOT EXISTS fault SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS guide ON fault TYPE record<guide>;
+DEFINE FIELD IF NOT EXISTS line ON fault TYPE int;
+DEFINE FIELD IF NOT EXISTS label ON fault TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS system ON fault TYPE string;
+DEFINE FIELD IF NOT EXISTS fault ON fault TYPE string;
+DEFINE FIELD IF NOT EXISTS applies_to ON fault TYPE string;
+DEFINE FIELD IF NOT EXISTS symptoms ON fault TYPE string;
+DEFINE FIELD IF NOT EXISTS sources ON fault TYPE string;
+
+-- "Top-3 checks at a viewing": numbered checks with their steps and bad result.
+DEFINE TABLE IF NOT EXISTS viewing_check SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS guide ON viewing_check TYPE record<guide>;
+DEFINE FIELD IF NOT EXISTS line ON viewing_check TYPE int;
+DEFINE FIELD IF NOT EXISTS rank ON viewing_check TYPE int;
+DEFINE FIELD IF NOT EXISTS title ON viewing_check TYPE string;
+DEFINE FIELD IF NOT EXISTS steps ON viewing_check TYPE array<string>;
+DEFINE FIELD IF NOT EXISTS bad_result ON viewing_check TYPE option<string>;
+
+-- "Walk away, deduct or ignore".
+DEFINE TABLE IF NOT EXISTS verdict SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS guide ON verdict TYPE record<guide>;
+DEFINE FIELD IF NOT EXISTS line ON verdict TYPE int;
+DEFINE FIELD IF NOT EXISTS label ON verdict TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS finding ON verdict TYPE string;
+DEFINE FIELD IF NOT EXISTS verdict ON verdict TYPE string;
+DEFINE FIELD IF NOT EXISTS cost ON verdict TYPE string;
+
+DEFINE TABLE IF NOT EXISTS recall SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS guide ON recall TYPE record<guide>;
+DEFINE FIELD IF NOT EXISTS line ON recall TYPE int;
+DEFINE FIELD IF NOT EXISTS label ON recall TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS recall ON recall TYPE string;
+DEFINE FIELD IF NOT EXISTS affected ON recall TYPE string;
+DEFINE FIELD IF NOT EXISTS risk ON recall TYPE string;
+DEFINE FIELD IF NOT EXISTS sources ON recall TYPE option<string>;
+
+-- Running and service costs. kind: tax (per engine), running, service (per job).
+DEFINE TABLE IF NOT EXISTS cost SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS guide ON cost TYPE record<guide>;
+DEFINE FIELD IF NOT EXISTS line ON cost TYPE int;
+DEFINE FIELD IF NOT EXISTS label ON cost TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS kind ON cost TYPE string ASSERT $value IN ["tax", "running", "service"];
+DEFINE FIELD IF NOT EXISTS item ON cost TYPE string;
+DEFINE FIELD IF NOT EXISTS detail ON cost TYPE array<string>;
+
+-- Retrieval units: one paragraph, list item, table row or numbered check.
+DEFINE TABLE IF NOT EXISTS chunk SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS guide ON chunk TYPE record<guide>;
+DEFINE FIELD IF NOT EXISTS section ON chunk TYPE string;
+DEFINE FIELD IF NOT EXISTS heading ON chunk TYPE string;
+DEFINE FIELD IF NOT EXISTS line ON chunk TYPE int;
+DEFINE FIELD IF NOT EXISTS label ON chunk TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS text ON chunk TYPE string;
+DEFINE INDEX IF NOT EXISTS chunk_guide ON chunk FIELDS guide;
+DEFINE INDEX IF NOT EXISTS chunk_text ON chunk FIELDS text FULLTEXT ANALYZER kb_text BM25;
+
+-- Embeddings live apart from chunks so a model change only replaces vectors.
+-- The HNSW index is defined at runtime once the embedding dimension is known.
+DEFINE TABLE IF NOT EXISTS chunk_vec SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS chunk ON chunk_vec TYPE record<chunk>;
+DEFINE FIELD IF NOT EXISTS guide ON chunk_vec TYPE record<guide>;
+DEFINE FIELD IF NOT EXISTS model ON chunk_vec TYPE string;
+DEFINE FIELD IF NOT EXISTS embedding ON chunk_vec TYPE array<float>;
+DEFINE INDEX IF NOT EXISTS chunk_vec_chunk ON chunk_vec FIELDS chunk UNIQUE;
+
+DEFINE TABLE IF NOT EXISTS kb_meta SCHEMALESS;

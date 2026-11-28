@@ -93,10 +93,7 @@ pub(super) fn money(c: u64) -> String {
     format!("EUR {}.{:02}", c / 100, c % 100)
 }
 fn date_note(date: &str) -> String {
-    if date
-        .parse::<NaiveDate>()
-        .is_ok_and(|d| (chrono::Utc::now().date_naive() - d).num_days() > 30)
-    {
+    if date.parse::<NaiveDate>().is_ok_and(crate::possibly_stale) {
         format!("{date} · possibly out of date")
     } else {
         date.into()

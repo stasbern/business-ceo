@@ -4,7 +4,9 @@
 
 **Track the work:** the [checkpoint roadmap](ROADMAP.md) lists what's verified, what's next, and a buyer-facing test for each milestone.
 
-**Checkpoint 10 — [posting link → sourced review → unsigned ÖAMTC PDF](demo/README.md#one-posting-to-an-unsigned-draft).** Enter just the willhaben car link. The specified willhaben MCP reads one authorized ad; if the tool is not installed, the app uses a direct HTTPS GET. The buyer never has to copy the description. Twelve additional Audi, BMW and Golf guides provide their own market rows and viewing checks. The draft button obtains the blank from ÖAMTC; no template upload, seller contact or signature.
+**Checkpoint 11 — [the chat model reads the posting; the research is a knowledge base](demo/README.md#the-research-knowledge-base).** All research guides in `docs/research` are loaded into an embedded SurrealDB (`data/kb.db`, no server) as typed rows (price bands, known faults, checks, walk-away rows, recalls, costs) plus BM25 + Nomic-vector passages. A linked posting is read once and Inkling fills every field it can quote (Erstzulassung, km, price, engine, Vorbesitzer, Pickerl, service, unfallfrei, FIN, damage, equipment…); Rust keeps only values its quote supports. Inkling then picks the guide and the known faults that fit the car; code does all prices. The regex extractors and the demo notes (`guide.json`) are gone.
+
+**Checkpoint 10 — [posting link → sourced review → unsigned ÖAMTC PDF](demo/README.md#one-posting-to-an-unsigned-draft).** Enter just the willhaben car link. The specified willhaben MCP reads that one ad; if the tool is not installed, the app uses a direct HTTPS GET. The buyer never has to copy the description. Twelve additional Audi, BMW and Golf guides provide their own market rows and viewing checks. The draft button obtains the blank from ÖAMTC; no template upload, seller contact or signature.
 
 **Checkpoint 07 — [negotiation worksheet](demo/README.md#try-the-negotiation-worksheet):** use saved observations, dated asks and repair estimates to calculate and explain an offer range or a walk-away decision. Budgets stay separate from the comparable-car median. [Check Inkling + Nomic](demo/README.md#verify-the-live-model), then ask for a cited answer from the guide saved for a particular car; neither model calculates prices.
 
@@ -31,7 +33,7 @@ Use a Rust toolchain supporting edition 2024, Cargo, and a working native linker
 | Check formatting | `cargo fmt --all -- --check` |
 | Check for warnings | `cargo clippy --locked --offline --all-targets -- -D warnings` |
 
-In VS Code, **Tasks: Run Test Task** runs the same offline tests.
+In VS Code, **Tasks: Run Test Task** runs the same offline tests. [CI](.github/workflows/ci.yml) additionally runs the workbench suites (default and `saved-cars`) and the PDF draft tests on every push.
 
 The [frozen inputs](fixtures/step1.rs) are **fictional**, written for these tests, not scraped or approved market evidence. The German text, prices, snapshot date, and peer IDs live together. The demo reads the hand-annotated inputs; it does not pretend to extract facts from prose.
 
@@ -47,7 +49,7 @@ The [frozen inputs](fixtures/step1.rs) are **fictional**, written for these test
 - **S1-3a / AT-3 (rule level):** zero to four peers cannot establish a price position. At five, the observed minimum and maximum are inclusive. These are **asking prices, not sale prices** (S1-3b). No Step 2 valuation is calculated.
 - **S1-7 / A-4:** an evidenced walk-away or unexplained premium wins over missing information; otherwise, missing key facts or a small sample return *maybe*. Missing prices are not treated as zero. Rules use integer euro cents and are independent of sample order.
 
-The [screening function](src/lib.rs) expects one price per distinct peer, excluding the subject. It accepts explicit evidence signals; selecting live comparable tiers and cross-site deduplication are **not implemented**. Seller questions are now drafted separately in the [live demo](demo/src/seller.rs). The [snapshot tests](tests/checkpoint.rs) exercise the rules, not the full AT-1–AT-12 suite.
+The [screening function](src/lib.rs) expects one price per distinct peer, excluding the subject. The buyer review applies the same rules through `screen_comparables` to a guide's published group size and middle-half range. It accepts explicit evidence signals; selecting live comparable tiers and cross-site deduplication are **not implemented**. Seller questions are now drafted separately in the [live demo](demo/src/seller.rs). The [snapshot tests](tests/checkpoint.rs) exercise the rules, not the full AT-1–AT-12 suite.
 
 ## Next checkpoint
 

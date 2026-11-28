@@ -1,5 +1,5 @@
 //! Minimal bounded MCP stdio client for the pinned server's legacy handshake and one read-only tool.
-use super::{BLOCKED, Failure, Fields, Link, MAX_BYTES, UNREADABLE, failure, vehicle_fields};
+use super::{BLOCKED, Content, Failure, Link, MAX_BYTES, UNREADABLE, content, failure};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use std::{path::PathBuf, process::Stdio, time::Duration};
@@ -35,7 +35,21 @@ impl Server {
             fixtures: None,
         }
     }
-    pub async fn lookup(&self, link: &Link) -> Result<Option<Fields>, Failure> {
+    pub fn describe(&self) -> String {
+        let Some(script) = &self.script else {
+            return "willhaben links: direct HTTPS GET".into();
+        };
+        let shown = std::path::absolute(script).unwrap_or_else(|_| script.clone());
+        if script.is_file() {
+            format!("willhaben links: MCP server {}", shown.display())
+        } else {
+            format!(
+                "willhaben links: MCP server not installed at {}; one direct HTTPS GET is used instead",
+                shown.display()
+            )
+        }
+    }
+    pub async fn lookup(&self, link: &Link) -> Result<Option<Content>, Failure> {
         let Some(script) = self.script.as_ref() else {
             return Ok(None);
         };
@@ -85,18 +99,60 @@ impl Server {
         };
         let mut tx = child.stdin.take().ok_or_else(protocol)?;
         let mut rx = BufReader::new(child.stdout.take().ok_or_else(protocol)?);
-        let result=tokio::time::timeout(Duration::from_secs(20),async {
-            send(&mut tx,json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"car-buying-agent-at","version":"1"}}})).await?;
-            let init=receive(&mut rx,1).await?; if !matches!(init["protocolVersion"].as_str(),Some("2025-11-25"|"2025-06-18"|"2025-03-26"))||!init["capabilities"]["tools"].is_object(){return Err(protocol())}
-            send(&mut tx,json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await?;
-            send(&mut tx,json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"willhaben_get_listing","arguments":{"id":link.id}}})).await?;
-            let reply=receive(&mut rx,2).await?;
-            if reply["isError"]==true {
-                let denied=reply["content"].as_array().into_iter().flatten().filter_map(|v|v["text"].as_str()).any(|s|{let s=s.to_ascii_lowercase();["403","429","blocked","captcha","forbidden","login"].iter().any(|k|s.contains(k))});
-                return Err(if denied{failure(StatusCode::FORBIDDEN,BLOCKED)}else{protocol()});
+        let result = tokio::time::timeout(Duration::from_secs(20), async {
+            let initialize = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "car-buying-agent-at", "version": "1"}
+                }
+            });
+            send(&mut tx, initialize).await?;
+            let init = receive(&mut rx, 1).await?;
+            if !matches!(
+                init["protocolVersion"].as_str(),
+                Some("2025-11-25" | "2025-06-18" | "2025-03-26")
+            ) || !init["capabilities"]["tools"].is_object()
+            {
+                return Err(protocol());
             }
-            from_listing(&reply["structuredContent"]["listing"],link).map(Some)
-        }).await;
+            send(
+                &mut tx,
+                json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            )
+            .await?;
+            let call = json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "willhaben_get_listing", "arguments": {"id": link.id}}
+            });
+            send(&mut tx, call).await?;
+            let reply = receive(&mut rx, 2).await?;
+            if reply["isError"] == true {
+                const DENIALS: [&str; 6] =
+                    ["403", "429", "blocked", "captcha", "forbidden", "login"];
+                let denied = reply["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v["text"].as_str())
+                    .any(|s| {
+                        let s = s.to_ascii_lowercase();
+                        DENIALS.iter().any(|k| s.contains(k))
+                    });
+                return Err(if denied {
+                    failure(StatusCode::FORBIDDEN, BLOCKED)
+                } else {
+                    protocol()
+                });
+            }
+            from_listing(&reply["structuredContent"]["listing"], link).map(Some)
+        })
+        .await;
         drop(tx);
         let _ = child.kill().await;
         result.map_err(|_| {
@@ -145,7 +201,7 @@ async fn receive(reader: &mut (impl AsyncBufRead + Unpin), id: u32) -> Result<Va
     }
     Err(protocol())
 }
-fn from_listing(l: &Value, link: &Link) -> Result<Fields, Failure> {
+fn from_listing(l: &Value, link: &Link) -> Result<Content, Failure> {
     let bad = || failure(StatusCode::UNPROCESSABLE_ENTITY, UNREADABLE);
     if l["vertical"] != "Auto & Motor" || l["id"].as_str() != Some(&link.id) {
         return Err(bad());
@@ -157,39 +213,7 @@ fn from_listing(l: &Value, link: &Link) -> Result<Fields, Failure> {
     {
         return Err(bad());
     }
-    let mut attrs = vec![];
-    for (name, v) in l["attributes"].as_object().into_iter().flatten() {
-        if matches!(
-            name.as_str(),
-            "CAR_MODEL/MAKE"
-                | "MAKE"
-                | "CAR_MODEL/MODEL"
-                | "MODEL"
-                | "TRANSMISSION"
-                | "ENGINE/FUEL"
-                | "MILEAGE"
-                | "FIRST_REGISTRATION"
-                | "FIRST_REGISTRATION_DATE"
-        ) {
-            attrs.push(json!({"name":name,"values":if v.is_array(){v.clone()}else{json!([v])}}));
-        }
-    }
-    for (name, val) in [
-        ("PRICE_FOR_DISPLAY", l["price"].as_str()),
-        ("DESCRIPTION", l["description"].as_str()),
-        (
-            "ISPRIVATE",
-            l["is_private"].as_bool().map(|p| if p { "1" } else { "0" }),
-        ),
-    ] {
-        if let Some(v) = val {
-            attrs.push(json!({"name":name,"values":[v]}));
-        }
-    }
-    vehicle_fields(
-        &json!({"id":link.id,"verticalId":3,"description":l["title"],"attributes":{"attribute":attrs},"publishedDate":l["published_date"]}),
-        &link.id,
-    )
+    Ok(content(l, l["published_date"].as_str()))
 }
 
 #[cfg(test)]
@@ -198,13 +222,19 @@ mod tests {
     const URL: &str =
         "https://www.willhaben.at/iad/gebrauchtwagen/d/auto/fixture-9000000000000001/";
     #[test]
-    fn result_is_bound_to_car_and_discards_contacts() {
+    fn result_is_bound_to_the_linked_car_and_keeps_the_seller_text() {
         let link = Link::parse(URL).unwrap();
-        let mut l = json!({"id":link.id,"vertical":"Auto & Motor","url":URL,"title":"Audi A4 B7","description":"EZ 2006. Contact: nobody@example.invalid","price":"€ 4.500","advertiser":{"name":"not returned"},"attributes":{"MILEAGE":"160000"}});
-        let f = from_listing(&l, &link).unwrap();
-        assert_eq!(f.0["registration"], "2006");
-        assert_eq!(f.0["vehicle"], "Audi A4 B7");
-        assert!(!f.text().contains("Contact"));
+        let mut l = json!({"id":link.id,"vertical":"Auto & Motor","url":URL,"title":"Audi A4 B7","description":"EZ 2006. Zahnriemen neu.","price":"€ 4.500","published_date":"2026-11-20","attributes":{"MILEAGE":"160000"}});
+        let c = from_listing(&l, &link).unwrap();
+        for expected in [
+            "title: Audi A4 B7",
+            "MILEAGE: 160000",
+            "Zahnriemen neu",
+            "€ 4.500",
+        ] {
+            assert!(c.text.contains(expected), "{expected} in {}", c.text);
+        }
+        assert_eq!(c.published.as_deref(), Some("2026-11-20"));
         l["url"] = json!(URL.replace("0001/", "0002/"));
         assert!(from_listing(&l, &link).is_err());
     }
@@ -219,43 +249,18 @@ mod tests {
             node: crate::ai::setting("WILLHABEN_MCP_NODE").map(PathBuf::from),
             fixtures: Some(root.join("demo/tests/fixtures")),
         };
-        let f = s
+        let c = s
             .lookup(&Link::parse(URL).unwrap())
             .await
             .unwrap()
             .expect("install the pinned willhaben MCP and Node first");
-        assert_eq!(f.0["price"], "€ 9.750");
-        assert_eq!(f.0["km"], "167000");
-        assert!(!f.text().contains("10/10"));
+        for expected in ["€ 9.750", "167000", "Golf VII"] {
+            assert!(c.text.contains(expected), "{expected} in {}", c.text);
+        }
         let blocked = s
             .lookup(&Link::parse(&URL.replace("0001/", "0002/")).unwrap())
             .await
             .unwrap_err();
         assert_eq!(blocked.0, StatusCode::FORBIDDEN);
-        use crate::buyer::{self, Input, Research};
-        let dir = tempfile::tempdir().unwrap();
-        buyer::tests::mirror(dir.path());
-        let guide = crate::rag::Guide::new(None).await.unwrap();
-        let mut postings = super::super::Importer::new("9000000000000001");
-        postings.mcp = s;
-        let b = std::sync::Arc::new(buyer::Buyer {
-            postings,
-            research: Research::load(dir.path(), &guide),
-            agents: None,
-            blank: Default::default(),
-        });
-        for method in ["willhaben MCP", "24-hour cache"] {
-            let axum::Json(r) = buyer::review(
-                axum::extract::State(b.clone()),
-                axum::Json(Input::Link { url: URL.into() }),
-            )
-            .await
-            .unwrap();
-            assert_eq!(r["posting"]["method"], method);
-            assert_eq!(r["ask_cents"], 975000);
-            assert_eq!(r["year"], 2016);
-            assert_eq!(r["market"]["n"], 19);
-            assert!(!r.to_string().contains("10/10"));
-        }
     }
 }

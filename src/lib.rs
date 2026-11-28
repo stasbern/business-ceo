@@ -57,16 +57,41 @@ pub struct Screening<T> {
     pub modifiability: Option<T>,
 }
 
-fn price_position(asking_cents: Option<u64>, comparable_asks_cents: &[u64]) -> PricePosition {
-    if comparable_asks_cents.len() < MIN_COMPARABLES {
-        return PricePosition::NotEnoughData;
+/// A comparable group's size and inclusive asking-price range in cents.
+/// A published summary may withhold the range (for example below five cars).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Comparables {
+    pub sample_size: usize,
+    pub range_cents: Option<(u64, u64)>,
+}
+
+impl Comparables {
+    /// The observed minimum and maximum of one asking price per distinct peer.
+    pub fn from_asks(asks_cents: &[u64]) -> Self {
+        Self {
+            sample_size: asks_cents.len(),
+            range_cents: asks_cents
+                .iter()
+                .min()
+                .zip(asks_cents.iter().max())
+                .map(|(l, h)| (*l, *h)),
+        }
     }
+}
+
+fn price_position(asking_cents: Option<u64>, comparables: Comparables) -> PricePosition {
+    let Some((low, high)) = comparables
+        .range_cents
+        .filter(|_| comparables.sample_size >= MIN_COMPARABLES)
+    else {
+        return PricePosition::NotEnoughData;
+    };
     let Some(asking) = asking_cents else {
         return PricePosition::MissingListingPrice;
     };
-    if comparable_asks_cents.iter().all(|&price| asking > price) {
+    if asking > high {
         PricePosition::AboveRange
-    } else if comparable_asks_cents.iter().all(|&price| asking < price) {
+    } else if asking < low {
         PricePosition::BelowRange
     } else {
         PricePosition::WithinRange
@@ -82,7 +107,23 @@ pub fn screen_listing<T>(
     comparable_asks_cents: &[u64],
     score_mod: impl FnOnce() -> T,
 ) -> Screening<T> {
-    let position = price_position(listing.asking_cents, comparable_asks_cents);
+    screen_comparables(
+        mode,
+        listing,
+        Comparables::from_asks(comparable_asks_cents),
+        score_mod,
+    )
+}
+
+/// The same rules for a caller that only has a published group summary.
+/// The caller states which range it supplies (observed min–max or a guide's middle half).
+pub fn screen_comparables<T>(
+    mode: Mode,
+    listing: ListingSignals,
+    comparables: Comparables,
+    score_mod: impl FnOnce() -> T,
+) -> Screening<T> {
+    let position = price_position(listing.asking_cents, comparables);
     let modifiability = match mode {
         Mode::Daily => None,
         Mode::Mod => Some(score_mod()),
@@ -99,7 +140,7 @@ pub fn screen_listing<T>(
         VisitVerdict::Yes
     };
     Screening {
-        sample_size: comparable_asks_cents.len(),
+        sample_size: comparables.sample_size,
         price_position: position,
         visit,
         modifiability,
@@ -151,7 +192,49 @@ mod tests {
             (150, WithinRange),
             (151, AboveRange),
         ] {
-            assert_eq!(price_position(Some(price), &ASKS), expected);
+            assert_eq!(
+                price_position(Some(price), Comparables::from_asks(&ASKS)),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn a_published_summary_follows_the_same_threshold_and_withheld_range_rules() {
+        let listing = |cents| ListingSignals {
+            asking_cents: Some(cents),
+            ..COMPLETE
+        };
+        let group = |n, range| Comparables {
+            sample_size: n,
+            range_cents: range,
+        };
+        for (n, range, cents, position) in [
+            (
+                19,
+                Some((690_000, 1_100_000)),
+                950_000,
+                PricePosition::WithinRange,
+            ),
+            (
+                19,
+                Some((690_000, 1_100_000)),
+                1_100_001,
+                PricePosition::AboveRange,
+            ),
+            (
+                4,
+                Some((690_000, 1_100_000)),
+                950_000,
+                PricePosition::NotEnoughData,
+            ),
+            (12, None, 950_000, PricePosition::NotEnoughData),
+        ] {
+            assert_eq!(
+                screen_comparables(Mode::Daily, listing(cents), group(n, range), || ())
+                    .price_position,
+                position
+            );
         }
     }
 

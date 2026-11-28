@@ -1,25 +1,19 @@
-//! Small, read-only demo index. Rank fusion and embedding calls are adapted from
-//! stasbern/svarog 89697a7 (rig/retrieval.rs and rig/knowledge/embedding.rs).
+//! Embedding client, retrieval passages and a small in-memory index for one saved car's
+//! guide. Rank fusion and embedding calls are adapted from stasbern/svarog 89697a7
+//! (rig/retrieval.rs and rig/knowledge/embedding.rs).
 use anyhow::{Context, Result, ensure};
 use rig::{DynModel, operation::Embedding, providers::openai::OpenAI};
-use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::time::Duration;
+#[cfg(feature = "saved-cars")]
+use std::{collections::BTreeSet, sync::Arc};
 use tokio::time::timeout;
 
-#[derive(Deserialize)]
 pub struct Passage {
     pub id: String,
     pub title: String,
     pub en: String,
     pub de: String,
-    pub example: ExampleQuestion,
-    #[serde(skip)]
-    citation: Option<String>,
-}
-#[derive(Deserialize, Serialize)]
-pub struct ExampleQuestion {
-    pub en: String,
-    pub de: String,
+    citation: String,
 }
 impl Passage {
     pub fn from_research(id: String, title: String, text: String, source: String) -> Self {
@@ -28,20 +22,19 @@ impl Passage {
             title,
             en: text,
             de: String::new(),
-            example: ExampleQuestion {
-                en: String::new(),
-                de: String::new(),
-            },
-            citation: Some(source),
+            citation: source,
         }
     }
     pub fn source(&self) -> String {
-        self.citation
-            .clone()
-            .unwrap_or_else(|| format!("/sources/{}", self.id))
+        self.citation.clone()
     }
     pub fn text(&self, lang: &str) -> &str {
-        if lang == "de" { &self.de } else { &self.en }
+        // Research passages are English only; a German question still quotes them verbatim.
+        if lang == "de" && !self.de.is_empty() {
+            &self.de
+        } else {
+            &self.en
+        }
     }
 }
 
@@ -64,6 +57,26 @@ impl Encoder {
             document,
         })
     }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub async fn embed_query(&self, text: &str) -> Result<Vec<f64>> {
+        self.encode(vec![self.query.replace("{text}", text)])
+            .await?
+            .pop()
+            .context("No query vector")
+    }
+    pub async fn embed_documents(&self, docs: &[(String, String)]) -> Result<Vec<Vec<f64>>> {
+        let inputs = docs
+            .iter()
+            .map(|(title, text)| {
+                self.document
+                    .replace("{title}", title)
+                    .replace("{text}", text)
+            })
+            .collect();
+        self.encode(inputs).await
+    }
     async fn encode(&self, inputs: Vec<String>) -> Result<Vec<Vec<f64>>> {
         let count = inputs.len();
         let reply = timeout(Duration::from_secs(120), self.model.call(inputs)).await??;
@@ -84,15 +97,17 @@ fn norm(v: &[f64]) -> f64 {
     v.iter().map(|x| x * x).sum::<f64>().sqrt()
 }
 
+#[cfg(feature = "saved-cars")]
 type DocumentVectors = tokio::sync::OnceCell<Vec<Vec<f64>>>;
 
+#[cfg(feature = "saved-cars")]
 pub struct Guide {
     pub docs: Vec<Passage>,
     words: Vec<Vec<String>>,
     semantic: Option<(Arc<Encoder>, DocumentVectors)>,
 }
 
-fn words(text: &str) -> Vec<String> {
+pub fn words(text: &str) -> Vec<String> {
     const STOP: &[&str] = &[
         "a", "an", "and", "are", "as", "at", "be", "can", "do", "for", "how", "i", "in", "is",
         "it", "my", "of", "on", "or", "the", "to", "what", "which", "with", "das", "dem", "den",
@@ -105,12 +120,14 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+#[cfg(feature = "saved-cars")]
 fn ranked(scores: impl Iterator<Item = (usize, f64)>) -> Vec<usize> {
     let mut scores: Vec<_> = scores.filter(|(_, s)| *s > 0.0 && s.is_finite()).collect();
     scores.sort_by(|(ai, a), (bi, b)| b.total_cmp(a).then(ai.cmp(bi)));
     scores.into_iter().take(24).map(|(i, _)| i).collect()
 }
 
+#[cfg(feature = "saved-cars")]
 fn bm25(docs: &[Vec<String>], query: &str) -> Vec<usize> {
     let terms: BTreeSet<_> = words(query).into_iter().collect();
     let n = docs.len() as f64;
@@ -127,24 +144,8 @@ fn bm25(docs: &[Vec<String>], query: &str) -> Vec<usize> {
     ranked(scores.into_iter().enumerate())
 }
 
+#[cfg(feature = "saved-cars")]
 impl Guide {
-    pub async fn new(encoder: Option<Encoder>) -> Result<Self> {
-        let docs: Vec<Passage> = serde_json::from_str(include_str!("../corpus/guide.json"))?;
-        let mut ids = BTreeSet::new();
-        ensure!(
-            !docs.is_empty()
-                && docs.iter().all(|p| !p.id.is_empty()
-                    && p.id.bytes().all(|c| c.is_ascii_lowercase() || c == b'-')
-                    && ids.insert(&p.id)
-                    && !p.title.trim().is_empty()
-                    && !p.example.en.trim().is_empty()
-                    && !p.example.de.trim().is_empty()
-                    && !p.en.trim().is_empty()
-                    && !p.de.trim().is_empty()),
-            "Invalid demo corpus"
-        );
-        Ok(Self::index(docs, encoder.map(Arc::new)))
-    }
     fn index(docs: Vec<Passage>, encoder: Option<Arc<Encoder>>) -> Self {
         let texts: Vec<_> = docs.iter().map(|p| format!("{}\n{}", p.en, p.de)).collect();
         let words = docs
@@ -163,14 +164,14 @@ impl Guide {
     pub fn embedding_model(&self) -> Option<&str> {
         self.semantic.as_ref().map(|(e, _)| e.name.as_str())
     }
-    pub fn research_index(&self, passages: Vec<Passage>) -> Self {
-        Self::index(passages, self.semantic.as_ref().map(|(e, _)| e.clone()))
-    }
     pub fn dimensions(&self) -> Option<usize> {
         self.semantic.as_ref()?.1.get()?.first().map(Vec::len)
     }
-    #[cfg(feature = "saved-cars")]
-    pub fn scoped(&self, coverage: &crate::model_guides::Coverage) -> Option<Self> {
+    /// One saved car's guide checks as a small searchable index.
+    pub fn scoped(
+        encoder: Option<Arc<Encoder>>,
+        coverage: &crate::model_guides::Coverage,
+    ) -> Option<Self> {
         let crate::model_guides::Coverage::Sourced { checks, source, .. } = coverage else {
             return None;
         };
@@ -181,17 +182,10 @@ impl Guide {
                 title: c.part.clone(),
                 en: c.prompt.clone(),
                 de: c.prompt_de.clone(),
-                example: ExampleQuestion {
-                    en: String::new(),
-                    de: String::new(),
-                },
-                citation: Some(format!("{}#page={}", source.url, c.page)),
+                citation: format!("{}#page={}", source.url, c.page),
             })
             .collect();
-        Some(Self::index(
-            docs,
-            self.semantic.as_ref().map(|(e, _)| e.clone()),
-        ))
+        Some(Self::index(docs, encoder))
     }
     pub fn method(&self) -> &'static str {
         if self.semantic.is_some() {

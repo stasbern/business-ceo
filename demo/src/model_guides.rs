@@ -152,7 +152,7 @@ impl Catalog {
             field("make"),
             field("model"),
             field("engine"),
-            field("year").and_then(|s| s.parse::<u16>().ok()),
+            Fact::registration_year(facts).and_then(|y| u16::try_from(y).ok()),
         ) else {
             return Coverage::unknown(
                 "Need quoted make, model with generation, engine and year. No guide was assumed.",
@@ -184,10 +184,19 @@ pub fn fixture_facts(f: &car_buying_agent_at::snapshot::Fixture) -> Vec<Fact> {
     f.fact_quotes
         .iter()
         .filter(|(_, q)| f.listing_de.contains(q))
-        .map(|&(field, q)| Fact {
-            field,
-            quote: Some(q.into()),
-            label: "sourced",
+        .map(|&(field, q)| {
+            // Fixture years are first registrations; mileage and price values are their digits.
+            let (field, value) = match field {
+                "year" => ("first_registration", q.to_owned()),
+                "km" | "price" => (field, q.chars().filter(char::is_ascii_digit).collect()),
+                _ => (field, q.to_owned()),
+            };
+            Fact {
+                field,
+                value: Some(value),
+                quote: Some(q.into()),
+                label: "sourced",
+            }
         })
         .collect()
 }
@@ -201,17 +210,22 @@ mod tests {
     #[test]
     fn no_generation_engine_or_year_is_inferred_and_ambiguous_scopes_are_unknown() {
         let c = Catalog::load(None).unwrap();
+        let set = |f: &mut Vec<Fact>, field: &str, bad: &str| {
+            let fact = f.iter_mut().find(|x| x.field == field).unwrap();
+            fact.quote = Some(bad.into());
+            fact.value = Some(bad.into());
+        };
         for (field, bad) in [
             ("model", "Golf"),
             ("model", "Golf VII"),
             ("model", "Golf VI Plus"),
             ("make", "Audi"),
             ("engine", "TSI"),
-            ("year", "2013"),
-            ("year", "2007"),
+            ("first_registration", "2013"),
+            ("first_registration", "2007"),
         ] {
             let mut f = fixture_facts(&SNAPSHOT[0]);
-            f.iter_mut().find(|f| f.field == field).unwrap().quote = Some(bad.into());
+            set(&mut f, field, bad);
             assert!(
                 matches!(c.lookup(&f), Coverage::Unknown { .. }),
                 "{field}: {bad}"
@@ -219,7 +233,7 @@ mod tests {
         }
         for year in ["2008", "2012"] {
             let mut f = fixture_facts(&SNAPSHOT[0]);
-            f.iter_mut().find(|f| f.field == "year").unwrap().quote = Some(year.into());
+            set(&mut f, "first_registration", year);
             assert!(matches!(c.lookup(&f), Coverage::Sourced { .. }));
         }
         assert!(matches!(c.lookup(&[]), Coverage::Unknown { .. }));

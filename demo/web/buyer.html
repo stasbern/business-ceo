@@ -3,13 +3,14 @@
 <body><header><a class="brand" href="/">Viewing notes <span>/ Austria</span></a><a href="/workbench">Advanced tools</a></header>
 <main>
   <section id="start" class="hero"><p class="eyebrow">A second opinion before the viewing</p><h1>Is this car worth a trip?</h1><p class="lead">Read the ad, compare the asking price and find out what to ask the seller. No spreadsheet needed.</p>
-    <form id="by-link"><label for="posting-url">Willhaben car posting</label><div class="link-row"><input id="posting-url" type="url" maxlength="2048" required placeholder="Paste the full willhaben.at posting link" autocomplete="off"><button type="submit">Review this link</button></div><small>Reads one posting where access is permitted. No marketplace search.</small></form>
+    <form id="by-link"><label for="posting-url">Willhaben car posting</label><div class="link-row"><input id="posting-url" type="url" maxlength="2048" required placeholder="Paste the full willhaben.at posting link" autocomplete="off"><button type="submit">Review this link</button></div><small>Reads only the one posting you link, once. No marketplace search.</small></form>
     <article class="sample"><div class="tag">Illustrative listing</div><h2>Volkswagen Golf VII</h2><p>2016 · 2.0 TDI manual · 165,000 km · Graz</p><p class="ask">€9,500 <small>asking price</small></p><button id="example" type="button">Review the example Golf →</button></article>
     <p id="status" role="status" aria-live="polite"></p><button id="cancel" class="back" type="button" hidden>Cancel review</button>
   </section>
   <section id="report" hidden aria-label="Your buyer review"><button type="button" class="back" id="again">← Review another listing</button><p class="eyebrow" id="kind"></p><h1 id="car" tabindex="-1"></h1><p id="specs" class="lead"></p>
     <article class="panel verdict"><p class="eyebrow">Before you travel</p><h2 id="next"></h2><p id="price"></p><div id="basis"></div></article>
     <article class="panel"><p class="eyebrow">Your next move</p><h2>Ask the seller</h2><p>Here’s a German message you can use. Nothing is sent for you.</p><blockquote id="message" lang="de"></blockquote><button id="copy" class="secondary" type="button">Copy seller message</button><small id="copied" role="status"></small></article>
+    <article class="panel"><p class="eyebrow">From the buying guide</p><h2>Known risks for this car</h2><div id="applies"></div></article>
     <article id="viewing" class="panel"><p class="eyebrow">At the car</p><h2>Take the checks with you</h2><div id="inspection"></div><p id="tip" aria-live="polite"></p></article>
     <details id="research"><summary>Research and parts guidance</summary><div id="notes"></div><div id="parts"></div></details>
     <details><summary>Listing evidence and extracted facts</summary><p id="reader"></p><div id="posting-source"></div><pre id="raw"></pre><div id="facts"></div></details>
