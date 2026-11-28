@@ -77,6 +77,15 @@ async fn ask(State(app): Shared, Json(input): Json<Question>) -> Result<Json<Val
     answer_index(&app, &app.guide, &input).await
 }
 async fn answer_index(app: &App, guide: &Guide, input: &Question) -> Result<Json<Value>, Failure> {
+    query_guide(&app.agents, &app.model, guide, input).await
+}
+
+async fn query_guide(
+    agents: &Agents,
+    model: &str,
+    guide: &Guide,
+    input: &Question,
+) -> Result<Json<Value>, Failure> {
     if input.question.trim().is_empty()
         || input.question.chars().count() > 1000
         || !matches!(input.language.as_str(), "en" | "de")
@@ -92,8 +101,7 @@ async fn answer_index(app: &App, guide: &Guide, input: &Question) -> Result<Json
             "Embedding retrieval unavailable. Check the configured embedding service and model.",
         )
     })?;
-    let answer = app
-        .agents
+    let answer = agents
         .answer(&input.question, &input.language, &hits)
         .await
         .map_err(|e| {
@@ -103,20 +111,25 @@ async fn answer_index(app: &App, guide: &Guide, input: &Question) -> Result<Json
             )
         })?;
     Ok(Json(
-        json!({"answer":answer,"retrieval":guide.method(),"embedding_model":guide.embedding_model(),"dimensions":guide.dimensions(),"retrieved":hits.iter().map(|p| &p.id).collect::<Vec<_>>(),"chat_called":!hits.is_empty(),"model":app.model}),
+        json!({"answer":answer,"retrieval":guide.method(),"embedding_model":guide.embedding_model(),"dimensions":guide.dimensions(),"retrieved":hits.iter().map(|p| &p.id).collect::<Vec<_>>(),"chat_called":!hits.is_empty(),"model":model}),
     ))
 }
 
 // User-triggered test, not a startup probe. Only bundled public checklist text is sent.
 async fn model_check(State(app): Shared, Json(_): Json<Empty>) -> Result<Json<Value>, Failure> {
-    let Some(embedding) = app.guide.embedding_model() else {
+    check_pair(&app.agents, &app.model, &app.guide).await
+}
+
+async fn check_pair(agents: &Agents, model: &str, guide: &Guide) -> Result<Json<Value>, Failure> {
+    let Some(embedding) = guide.embedding_model() else {
         return Ok(Json(
             json!({"ok":false,"reason":"No embedding model configured. Set EMBEDDING_MODEL to its served ID and restart. Neither model was called."}),
         ));
     };
-    let Json(r) = answer_index(
-        &app,
-        &app.guide,
+    let Json(r) = query_guide(
+        agents,
+        model,
+        guide,
         &Question {
             question: "Which service invoices should I ask the seller to show?".into(),
             language: "en".into(),
@@ -127,7 +140,7 @@ async fn model_check(State(app): Shared, Json(_): Json<Empty>) -> Result<Json<Va
         && r["answer"]["source"] == "/sources/service-records"
         && r["dimensions"].as_u64().unwrap_or(0) > 0;
     Ok(Json(
-        json!({"ok":ok,"reason":if ok{"Embedding search and a source-checked chat answer passed."}else{"Could not verify a service-records answer from both models."},"model":app.model,"embedding_model":embedding,"dimensions":r["dimensions"],"answer":r["answer"]}),
+        json!({"ok":ok,"reason":if ok{"Embedding search and a source-checked chat answer passed."}else{"Could not verify a service-records answer from both models."},"model":model,"embedding_model":embedding,"dimensions":r["dimensions"],"answer":r["answer"]}),
     ))
 }
 #[derive(Deserialize)]
@@ -274,6 +287,12 @@ fn routes(app: App) -> Router {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let check_only = match args.next() {
+        None => false,
+        Some(arg) if arg == "--check-models" && args.next().is_none() => true,
+        _ => anyhow::bail!("Usage: car-agent-live [--check-models]"),
+    };
     match dotenvy::from_path(".env") {
         Ok(_) => (),
         Err(err) if err.not_found() => (),
@@ -286,7 +305,15 @@ async fn main() -> Result<()> {
     let dialect = setting("LLM_DIALECT").unwrap_or_else(|| "llamacpp".into());
     let key = setting("LLM_API_KEY").unwrap_or_default();
     let mode = setting("EXTRACTION_MODE").unwrap_or_else(|| "json".into());
-    let provider = connect(&url, &dialect, &key)?;
+    let provider = connect(&url, &dialect, &key)
+        .context("Invalid chat configuration (LLM_BASE_URL / LLM_DIALECT)")?;
+    if check_only {
+        // Display only the validated origin, never userinfo, paths or API keys.
+        eprintln!(
+            "Chat (LLM_BASE_URL): {}",
+            url::Url::parse(&url)?.origin().ascii_serialization()
+        );
+    }
     let agents = Agents::new(&provider, &name, &mode)?;
     let encoder = if let Some(model) = setting("EMBEDDING_MODEL") {
         let endpoint = setting("EMBEDDING_BASE_URL").unwrap_or_else(|| url.clone());
@@ -296,7 +323,19 @@ async fn main() -> Result<()> {
             &endpoint,
             &setting("EMBEDDING_DIALECT").unwrap_or(dialect),
             &emb_key,
-        )?;
+        )
+        .context("Invalid embedding configuration (EMBEDDING_BASE_URL / EMBEDDING_DIALECT)")?;
+        if check_only {
+            let source = if setting("EMBEDDING_BASE_URL").is_some() {
+                "EMBEDDING_BASE_URL"
+            } else {
+                "shared LLM_BASE_URL"
+            };
+            eprintln!(
+                "Embeddings ({source}): {}",
+                url::Url::parse(&endpoint)?.origin().ascii_serialization()
+            );
+        }
         Some(Encoder::new(
             &e,
             &model,
@@ -309,6 +348,26 @@ async fn main() -> Result<()> {
     let guide = Guide::new(encoder)
         .await
         .context("Cannot initialize the bundled guide")?;
+    if check_only {
+        // Same providers and citation check as the browser; no workbench HTTP request,
+        // database, model-guide pack, or listening port is needed.
+        let Json(report) =
+            check_pair(&agents, &name, &guide)
+                .await
+                .map_err(|(_, Json(body))| {
+                    anyhow::anyhow!(
+                        "{}",
+                        body["error"].as_str().unwrap_or("Provider check failed")
+                    )
+                })?;
+        anyhow::ensure!(
+            report["ok"] == true,
+            "{}",
+            report["reason"].as_str().unwrap_or("Pair check failed")
+        );
+        println!("{report}");
+        return Ok(());
+    }
     let model_guides = Arc::new(model_guides::Catalog::load(
         setting("MODEL_GUIDE_FILE")
             .as_deref()

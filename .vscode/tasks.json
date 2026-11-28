@@ -52,9 +52,11 @@
 		},
 		{
 			"label": "Verify live Inkling + Nomic",
+			"detail": "Direct provider check using the repository-root .env. No running workbench required.",
 			"type": "process",
 			"command": "cargo",
 			"args": ["test", "--locked", "--manifest-path", "demo/Cargo.toml", "--test", "live_inkling", "live_inkling_and_nomic_pair", "--", "--ignored", "--nocapture"],
+			"options": { "cwd": "${workspaceFolder}" },
 			"group": "test",
 			"problemMatcher": []
 		},
