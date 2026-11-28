@@ -1,6 +1,7 @@
 mod ai;
 #[cfg(feature = "saved-cars")]
 mod cars;
+mod market_examples;
 #[cfg(test)]
 mod protocol_tests;
 mod rag;
@@ -203,6 +204,17 @@ fn routes(app: App) -> Router {
         .route("/api/listing", post(listing))
         .route("/api/ask", post(ask))
         .route("/api/guide/topics", get(checklist_topics))
+        .route("/api/examples", get(market_examples::examples))
+        .route(
+            "/market-examples.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/market-examples.js"),
+                )
+            }),
+        )
+        .route("/example-sources/{id}", get(market_examples::source))
         .route("/sources/{id}", get(source))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn(local_only))

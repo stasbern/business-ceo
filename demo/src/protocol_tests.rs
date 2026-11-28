@@ -295,6 +295,115 @@ async fn hybrid_mode_uses_real_embedding_http_for_documents_then_query() {
 }
 
 #[tokio::test]
+async fn frozen_cases_show_dated_source_evidence_and_withhold_thin_sample_ranges() {
+    let h = Harness::start("json", true).await;
+    let report: Value = h
+        .client
+        .get(format!("{}/api/examples", h.base))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(report["synthetic"], true);
+    assert_eq!(report["price_basis"], "Asking prices, not sale prices.");
+    assert_eq!(report["snapshot_date"], "2026-11-28");
+    assert!(report["possibly_out_of_date"].is_boolean());
+    let cases = report["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 3);
+    for (id, verdict, ask, count, comparison) in [
+        (
+            "golf-wien",
+            "yes",
+            5400,
+            5,
+            json!({"position":"within","low_eur":4800,"high_eur":5900}),
+        ),
+        ("alfa-graz", "maybe", 4200, 3, Value::Null),
+        (
+            "mx5-linz",
+            "no",
+            11500,
+            5,
+            json!({"position":"above","low_eur":7300,"high_eur":10000}),
+        ),
+    ] {
+        let c = cases.iter().find(|c| c["id"] == id).unwrap();
+        assert_eq!(c["verdict"], verdict);
+        assert_eq!(c["asking_eur"], ask);
+        assert_eq!(c["sample_size"], count);
+        assert_eq!(c["peers"].as_array().unwrap().len(), count);
+        assert_eq!(c["comparison"], comparison);
+        assert!(!c["reason"].as_str().unwrap().is_empty());
+        if comparison.is_null() {
+            assert_eq!(c["price_label"], "unknown");
+            assert_eq!(c["price_note"], "Not enough data to judge the price.");
+        } else {
+            assert_eq!(c["price_label"], "sourced");
+        }
+        let src = h
+            .client
+            .get(format!("{}{}", h.base, c["source"].as_str().unwrap()))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        for needle in [
+            "Fictional snapshot",
+            "2026-11-28",
+            "Asking prices, not sale prices.",
+            "DE:",
+            "EN:",
+            "Hand-annotated rule inputs",
+        ] {
+            assert!(src.contains(needle), "{id}: {needle}");
+        }
+        assert!(src.contains(&format!("Preis: {ask} EUR")));
+        for peer in c["peers"].as_array().unwrap() {
+            assert!(src.contains(&format!("{}: {} EUR", peer[0].as_str().unwrap(), peer[1])));
+        }
+    }
+    assert!(
+        h.log.lock().unwrap().is_empty(),
+        "frozen examples must not call chat or embeddings"
+    );
+}
+
+#[tokio::test]
+async fn pasted_ads_cannot_acquire_a_frozen_verdict_even_if_the_fixture_name_matches() {
+    let h = Harness::start("json", false).await;
+    let body = json!({"text":"VW Golf VI, Wien, 999 EUR.", "id":"golf-wien"});
+    assert_eq!(h.post("/api/examples", body.clone()).await.status(), 405);
+    assert_eq!(
+        h.client
+            .get(format!("{}/example-sources/not-a-fixture", h.base))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    let r = h.ok("/api/listing", body).await;
+    assert_eq!(r["source"], "submitted listing");
+    assert_eq!(r["facts"][5]["quote"], "999 EUR");
+    for key in ["verdict", "comparison", "sample_size", "peers"] {
+        assert!(r.get(key).is_none());
+    }
+    assert_eq!(
+        h.log.lock().unwrap().len(),
+        1,
+        "only the requested extraction should call the model"
+    );
+}
+
+#[tokio::test]
 async fn invalid_input_and_model_failures_do_not_return_sample_results() {
     let h = Harness::start("json", false).await;
     assert_eq!(

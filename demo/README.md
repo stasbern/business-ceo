@@ -1,11 +1,12 @@
 # Run a live model against a listing
 
-This is the model-backed demo, not the offline price example. Choose the side that matches your question:
+The workbench separates model-backed listing extraction, general advice, and fictional price examples. Choose the section that matches your question:
 
 | You want to know… | Use | Where the result comes from |
 | --- | --- | --- |
 | “What did this seller actually say, and what should I ask them?” | **Read the listing → Extract with AI** | Your model selects quotes from the pasted text. For fields with no usable quote, Rust drafts up to three German questions for you to copy. No second AI call and nothing is sent to the seller. |
 | “What should I look for at a viewing generally?” | **Viewing checklist** | Open a project-authored note on service records, cold start, or asking prices. Browsing and switching EN/DE make no AI calls. Optionally select **Use example question → Find checklist answer**: a second Rig agent looks for an exact quote. It does **not** read the pasted listing or saved car. |
+| “How does the visit rule decide?” | **Worth a visit? → Explore the three examples** | Rust evaluates hand-annotated fictional listings and their frozen peers. No model or live marketplace supplies these numbers. |
 
 No marketplace accounts or cloud API keys are required for local inference. See the [checkpoint tracker](../ROADMAP.md) for what comes next.
 
@@ -17,6 +18,18 @@ No marketplace accounts or cloud API keys are required for local inference. See 
 4. Open **http://127.0.0.1:8765** on the same machine. The header shows the *configured* model and retrieval mode. It is not a successful connection test. The browser only contacts this loopback web app; the Rust process contacts your configured model endpoints. Stop the process with Ctrl+C.
 
 **First useful experiment:** change the fictional listing's price, remove the mileage, and click **Extract with AI**. Expect the new price quote, unknown mileage, and “Wie hoch ist der aktuelle Kilometerstand?” in the draft. Put the mileage back and extract again: if the model quotes it, the mileage question disappears. Compare this with opening **Service records · Servicebelege** on the checklist: that note stays the same regardless of your listing. A matching quote proves the words appear, not that the seller is truthful or the extracted field is correct.
+
+## Try the frozen visit verdicts
+
+Start either existing workbench task with your usual configuration. The model service itself can be offline. Open **Worth a visit? → Explore the three examples** and select a listing:
+
+| Frozen case | Expected result |
+| --- | --- |
+| VW Golf VI · Wien | **Yes**. €5,400 is inside the €4,800–€5,900 sample of five. |
+| Alfa Romeo 147 · Graz | **Maybe**. Only three comparables: **not enough data to judge the price**. No range or price position is offered. |
+| Mazda MX-5 NB · Linz | **No**. €11,500 exceeds all five asking prices (€7,300–€10,000), and there is no explanation in the fictional listing. |
+
+Use **Inspect the sample prices** or the source link to see where a result came from. All are **asking prices, not sale prices**. The source includes the German listing, an English translation, the peer IDs/prices, snapshot date and rule inputs. A snapshot older than 30 days is marked possibly out of date. Switching examples never changes the pasted listing or a saved inspection; it is not a way to value an actual car.
 
 ## Verify the live model
 

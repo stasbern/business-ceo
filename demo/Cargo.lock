@@ -1003,6 +1003,8 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
+ "car-buying-agent-at",
+ "chrono",
  "dotenvy",
  "regex",
  "reqwest 0.13.4",
@@ -1016,6 +1018,10 @@ dependencies = [
  "url",
  "uuid",
 ]
+
+[[package]]
+name = "car-buying-agent-at"
+version = "0.1.0"
 
 [[package]]
 name = "castaway"

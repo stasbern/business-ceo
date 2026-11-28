@@ -1,8 +1,5 @@
-#[path = "../fixtures/step1.rs"]
-mod fixtures;
-
+use car_buying_agent_at::snapshot::{SNAPSHOT, SNAPSHOT_DATE};
 use car_buying_agent_at::{Mode, PricePosition};
-use fixtures::{SNAPSHOT, SNAPSHOT_DATE};
 
 fn main() {
     println!("Synthetic rules demo | {SNAPSHOT_DATE} | source: fixtures/step1.rs");

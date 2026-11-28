@@ -2,6 +2,8 @@
 
 **Track the work:** the [checkpoint roadmap](ROADMAP.md) lists what's verified, what's next, and a buyer-facing test for each milestone.
 
+**Checkpoint 05 — [worth a visit?](demo/README.md#try-the-frozen-visit-verdicts):** choose a fictional listing in the workbench to see its daily-mode verdict, reason and dated comparable asking prices. Thin samples produce no price position. No AI or marketplace request is made by this panel.
+
 **Checkpoint 04 — [this car vs. general advice](demo/README.md):** listing previews now include German follow-up questions derived from gaps in the extraction. The separate viewing checklist can be read directly; using AI to find a quote in it is optional.
 
 **Checkpoint 03 — [save and resume a viewing](demo/README.md#save-and-resume-an-inspection):** an optional embedded database keeps the visit decision and each inspection answer. Reopening a car reads the saved record, not the model or a marketplace. The ordinary preview task still works without the native database dependency.
@@ -41,4 +43,4 @@ The [screening function](src/lib.rs) expects one price per distinct peer, exclud
 
 ## Next checkpoint
 
-**05: bring the frozen comparison and visit verdict into the browser.** The [roadmap](ROADMAP.md) gives the pass/fail examples and the source approval needed for the following milestone. Live marketplaces remain disabled.
+**06: model-specific inspection checks.** Start with one owner-approved buying guide for a named model and generation. Each check must open its source passage; cars without coverage must return unknown. See the [roadmap](ROADMAP.md). Live marketplaces remain disabled.

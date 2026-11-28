@@ -1,10 +1,7 @@
-#[path = "../fixtures/step1.rs"]
-mod fixtures;
-
 use std::collections::HashSet;
 
+use car_buying_agent_at::snapshot::{SNAPSHOT, SNAPSHOT_DATE};
 use car_buying_agent_at::{MaybeReason, Mode, NoReason, PricePosition, VisitVerdict};
-use fixtures::{SNAPSHOT, SNAPSHOT_DATE};
 
 #[test]
 fn frozen_inputs_have_distinct_vehicles_and_matching_listing_prices() {

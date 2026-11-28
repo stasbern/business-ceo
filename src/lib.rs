@@ -1,5 +1,9 @@
 //! Offline Step 1 rules. Inputs are normalized evidence, not free-form listing text.
 
+// Explicit example data; normal listing screening never searches or selects it.
+#[path = "../fixtures/step1.rs"]
+pub mod snapshot;
+
 pub const MIN_COMPARABLES: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
