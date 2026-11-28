@@ -1,0 +1,6 @@
+[package]
+name = "car-buying-agent-at"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Deterministic buying rules for the Austrian car buying agent"

@@ -1,0 +1,12 @@
+/target/
+/demo/target/
+
+# Local configuration, private source documents and buyer data are not fixtures.
+.env
+.env.*
+!.env.example
+/input/
+/data/
+/uploads/
+/logs/
+/svarog_vectors.db/

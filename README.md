@@ -1,0 +1,38 @@
+# Car Buying Agent · Austria
+
+**Checkpoint 02 — try it with your own model:** the [live AI demo](demo/README.md) serves a browser page from Rust. One Rig agent extracts quoted facts from pasted listings; another selects a cited answer from a small local guide. Start with **[setup for Inkling 2 Mini](demo/README.md#run-on-the-inkling-machine)**. The live path never substitutes the fictional checkpoint-01 results. The two crates have separate lockfiles so the original rules tests remain dependency-free.
+
+**Checkpoint 01 — should this car get a visit?** A small, offline Rust library exercises the first pricing and routing rules from the [requirements](Car_Buying_Agent_Austria_Requirements_for_Steps_0_to_2.md). It is not yet a buyer-facing application. No network, model server, database, credentials, or seller data are needed to build, test, or run this checkpoint.
+
+## Reproduce the checkpoint
+
+Use a Rust toolchain supporting edition 2024, Cargo, and a working native linker. On Windows with the MSVC Rust target, install the Visual Studio C++ Build Tools and Windows SDK if the linker is missing. The formatting and lint checks also use rustfmt and Clippy.
+
+| Purpose | Command from the repository root |
+| --- | --- |
+| Run all unit and snapshot tests | `cargo test --locked --offline --all-targets` |
+| Run the three cases as a demo | `cargo run --locked --offline --example checkpoint` |
+| Check formatting | `cargo fmt --all -- --check` |
+| Check for warnings | `cargo clippy --locked --offline --all-targets -- -D warnings` |
+
+In VS Code, **Tasks: Run Test Task** runs the same offline tests.
+
+The [frozen inputs](fixtures/step1.rs) are **fictional**, written for these tests, not scraped or approved market evidence. The German text, prices, snapshot date, and peer IDs live together. The demo reads the hand-annotated inputs; it does not pretend to extract facts from prose.
+
+| Synthetic listing | Comparable asking prices | Expected daily result |
+| --- | ---: | --- |
+| Golf, Wien | 5 | **Yes** — within the sample range. |
+| Alfa 147, Graz | 3 | **Maybe** — too few comparables, even though its ask exceeds all three. No price position. |
+| MX-5, Linz | 5 | **No** — above every comparable without an explanation in the listing. |
+
+## What the tests establish
+
+- **A-3 / D7:** a daily run cannot invoke the supplied mod-scoring node. A mod run invokes it once on the same listing. The five evidence-backed scores do not exist yet.
+- **S1-3a / AT-3 (rule level):** zero to four peers cannot establish a price position. At five, the observed minimum and maximum are inclusive. These are **asking prices, not sale prices** (S1-3b). No Step 2 valuation is calculated.
+- **S1-7 / A-4:** an evidenced walk-away or unexplained premium wins over missing information; otherwise, missing key facts or a small sample return *maybe*. Missing prices are not treated as zero. Rules use integer euro cents and are independent of sample order.
+
+The [screening function](src/lib.rs) expects one price per distinct peer, excluding the subject. It accepts explicit evidence signals; collecting them, selecting comparable tiers, cross-site deduplication, and drafting seller questions are **not implemented**. The [snapshot tests](tests/checkpoint.rs) exercise this boundary, not the full AT-1–AT-12 suite.
+
+## Next checkpoint
+
+First run the [live acceptance probe](demo/README.md#verify-the-live-model) on the Inkling machine. RT-10 remains separate: save a fixture car and an inspection answer to embedded storage, restart the process, and prove the next card is shown without a new search. The [RT-1 source review](docs/research/RT-1-svarog.md) records the baseline and what the live demo reuses. Live marketplaces remain disabled.

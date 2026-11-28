@@ -1,0 +1,223 @@
+mod ai;
+#[cfg(test)]
+mod protocol_tests;
+mod rag;
+
+use ai::{Agents, connect, setting};
+use anyhow::{Context, Result};
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Path, Request, State},
+    http::{HeaderValue, StatusCode, header},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use rag::{Encoder, Guide};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+struct App {
+    agents: Agents,
+    guide: Guide,
+    model: String,
+    mode: String,
+}
+type Shared = State<Arc<App>>;
+type Failure = (StatusCode, Json<Value>);
+fn failure(status: StatusCode, message: &'static str) -> Failure {
+    (status, Json(json!({"error":message})))
+}
+
+#[derive(Deserialize)]
+struct Listing {
+    text: String,
+}
+#[derive(Deserialize)]
+struct Question {
+    question: String,
+    language: String,
+}
+
+async fn listing(State(app): Shared, Json(input): Json<Listing>) -> Result<Json<Value>, Failure> {
+    if input.text.trim().is_empty() || input.text.chars().count() > 8000 {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Enter 1 to 8000 characters of listing text.",
+        ));
+    }
+    let facts = app.agents.extract(&input.text).await.map_err(|e| {
+        agent_failure(&e, "Extraction failed. Check the endpoint, model ID, key, and extraction mode. No sample output was substituted.")
+    })?;
+    Ok(Json(
+        json!({"model":app.model,"facts":facts,"source":"submitted listing"}),
+    ))
+}
+
+async fn ask(State(app): Shared, Json(input): Json<Question>) -> Result<Json<Value>, Failure> {
+    if input.question.trim().is_empty()
+        || input.question.chars().count() > 1000
+        || !matches!(input.language.as_str(), "en" | "de")
+    {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Enter a question (1–1000 characters) and choose en or de.",
+        ));
+    }
+    let hits = app.guide.search(&input.question).await.map_err(|_| {
+        failure(
+            StatusCode::BAD_GATEWAY,
+            "Embedding retrieval unavailable. Check the configured embedding service and model.",
+        )
+    })?;
+    let answer = app
+        .agents
+        .answer(&input.question, &input.language, &hits)
+        .await
+        .map_err(|e| {
+            agent_failure(
+                &e,
+                "Guide chat failed. Check your chat endpoint, model ID and key.",
+            )
+        })?;
+    Ok(Json(
+        json!({"answer":answer,"retrieval":app.guide.method(),"retrieved":hits.iter().map(|p| &p.id).collect::<Vec<_>>(),"chat_called":!hits.is_empty(),"model":app.model}),
+    ))
+}
+
+async fn source(State(app): Shared, Path(id): Path<String>) -> Result<String, StatusCode> {
+    let p = app
+        .guide
+        .docs
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(format!(
+        "{}\nProject-authored demo guide · sourced, not official guidance\n\nEN: {}\n\nDE: {}",
+        p.title, p.en, p.de
+    ))
+}
+
+async fn local_only(req: Request, next: Next) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let allowed = matches!(host.split(':').next(), Some("localhost" | "127.0.0.1"));
+    let origin_ok = req
+        .headers()
+        .get(header::ORIGIN)
+        .is_none_or(|v| v.to_str().ok() == Some(format!("http://{host}").as_str()));
+    if !allowed || !origin_ok {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut res = next.run(req).await;
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    res
+}
+
+fn agent_failure(error: &anyhow::Error, generic: &'static str) -> Failure {
+    // Never echo upstream payloads, user prompts or keys in a browser error.
+    if error.is::<tokio::time::error::Elapsed>() {
+        failure(
+            StatusCode::GATEWAY_TIMEOUT,
+            "Model request exceeded 120 seconds. Check model load and inference speed.",
+        )
+    } else if error.is::<serde_json::Error>() {
+        failure(
+            StatusCode::BAD_GATEWAY,
+            "The model responded but did not return the required JSON. Check the chat template, context size, or extraction mode.",
+        )
+    } else {
+        failure(StatusCode::BAD_GATEWAY, generic)
+    }
+}
+
+async fn status(State(app): Shared) -> Json<Value> {
+    Json(
+        json!({"model":app.model,"extraction":app.mode,"retrieval":app.guide.method(),"passages":app.guide.docs.len()}),
+    )
+}
+
+fn routes(app: App) -> Router {
+    Router::new()
+        .route(
+            "/",
+            get(|| async { Html(include_str!("../web/index.html")) }),
+        )
+        .route("/api/status", get(status))
+        .route("/api/listing", post(listing))
+        .route("/api/ask", post(ask))
+        .route("/sources/{id}", get(source))
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(middleware::from_fn(local_only))
+        .with_state(Arc::new(app))
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    match dotenvy::from_path(".env") {
+        Ok(_) => (),
+        Err(err) if err.not_found() => (),
+        Err(_) => anyhow::bail!("Invalid .env configuration (values suppressed)"),
+    }
+    let url = setting("LLM_BASE_URL")
+        .context("Set LLM_BASE_URL to your local OpenAI-compatible /v1 endpoint")?;
+    let name = setting("BASE_MODEL")
+        .context("Set BASE_MODEL to the exact model ID from your server's GET /v1/models")?;
+    let dialect = setting("LLM_DIALECT").unwrap_or_else(|| "llamacpp".into());
+    let key = setting("LLM_API_KEY").unwrap_or_default();
+    let mode = setting("EXTRACTION_MODE").unwrap_or_else(|| "json".into());
+    let provider = connect(&url, &dialect, &key)?;
+    let agents = Agents::new(&provider, &name, &mode)?;
+    let encoder = if let Some(model) = setting("EMBEDDING_MODEL") {
+        let endpoint = setting("EMBEDDING_BASE_URL").unwrap_or_else(|| url.clone());
+        let emb_key = setting("EMBEDDING_API_KEY")
+            .unwrap_or_else(|| if endpoint == url { key } else { String::new() });
+        let e = connect(
+            &endpoint,
+            &setting("EMBEDDING_DIALECT").unwrap_or(dialect),
+            &emb_key,
+        )?;
+        Some(Encoder::new(
+            &e,
+            &model,
+            setting("EMBEDDING_QUERY_TEMPLATE").unwrap_or_else(|| "{text}".into()),
+            setting("EMBEDDING_DOCUMENT_TEMPLATE").unwrap_or_else(|| "{title}: {text}".into()),
+        )?)
+    } else {
+        None
+    };
+    let guide = Guide::new(encoder).await.map_err(|_| anyhow::anyhow!("Cannot initialize guide index; verify the bundled corpus and optional embedding server/model. No silent fallback."))?;
+    let port: u16 = setting("DEMO_PORT")
+        .unwrap_or_else(|| "8765".into())
+        .parse()
+        .context("Invalid DEMO_PORT")?;
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+        .await
+        .context("Cannot bind demo port")?;
+    println!(
+        "Open http://{} · model: {} · {} · chat connection tested on first request",
+        listener.local_addr()?,
+        name,
+        guide.method()
+    );
+    axum::serve(
+        listener,
+        routes(App {
+            agents,
+            guide,
+            model: name,
+            mode,
+        }),
+    )
+    .await?;
+    Ok(())
+}

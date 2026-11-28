@@ -1,0 +1,82 @@
+//! Opt-in acceptance probe for an already-running workbench, not a provider mock.
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[tokio::test]
+#[ignore = "requires the running demo configured with the operator's actual chat model"]
+async fn live_extraction_and_rag() -> Result<()> {
+    let port: u16 = std::env::var("DEMO_TEST_PORT")
+        .unwrap_or_else(|_| "8765".into())
+        .parse()?;
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(260))
+        .build()?;
+    let status: Value = client
+        .get(format!("{base}/api/status"))
+        .send()
+        .await
+        .context("Start the configured workbench first")?
+        .error_for_status()?
+        .json()
+        .await?;
+    println!(
+        "Configured chat model: {}; retrieval: {}",
+        status["model"], status["retrieval"]
+    );
+
+    // Vary the asking price so replaying a fixed demo extraction cannot pass.
+    let euros = 4000 + SystemTime::now().duration_since(UNIX_EPOCH)?.subsec_nanos() % 6000;
+    let text = format!("Skoda Fabia. Preis: {euros} EUR. Standort Graz, Privatverkauf.");
+    let reply: Value = client
+        .post(format!("{base}/api/listing"))
+        .json(&json!({"text":text}))
+        .send()
+        .await?
+        .json()
+        .await?;
+    ensure!(
+        reply.get("error").is_none(),
+        "Extraction: {}",
+        reply["error"]
+    );
+    let facts = reply["facts"]
+        .as_array()
+        .context("No extracted fact sheet")?;
+    ensure!(
+        facts.iter().any(|f| f["field"] == "price"
+            && f["label"] == "sourced"
+            && f["quote"]
+                .as_str()
+                .is_some_and(|q| q.contains(&euros.to_string()) && text.contains(q))),
+        "Model did not extract the current listing's exact asking price"
+    );
+    ensure!(
+        facts
+            .iter()
+            .any(|f| f["field"] == "km" && f["label"] == "unknown"),
+        "Absent mileage was not unknown"
+    );
+    let reply: Value = client.post(format!("{base}/api/ask")).json(&json!({"question":"Which service invoices should I ask the seller to show?","language":"en"})).send().await?.json().await?;
+    ensure!(reply.get("error").is_none(), "Guide: {}", reply["error"]);
+    let answer = &reply["answer"];
+    ensure!(
+        reply["chat_called"] == true && answer["source"] == "/sources/service-records",
+        "Model did not select the relevant service-records passage"
+    );
+    let quote = answer["quote"]
+        .as_str()
+        .filter(|q| !q.trim().is_empty())
+        .context("No supported guide quote")?;
+    let source = client
+        .get(format!("{base}/sources/service-records"))
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    ensure!(source.contains(quote), "Answer is absent from the source");
+    println!("Live extraction: {euros} EUR; absent mileage unknown. Live guide: {quote}");
+    Ok(())
+}
