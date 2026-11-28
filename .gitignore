@@ -1,5 +1,5 @@
-/target/
-/demo/target/
+# Cargo build artifacts in every crate, including future nested crates.
+target/
 
 # Local configuration, private source documents and buyer data are not fixtures.
 .env
@@ -7,6 +7,7 @@
 !.env.example
 /input/
 /data/
+/demo/data/
 /uploads/
 /logs/
 /svarog_vectors.db/

@@ -35,6 +35,22 @@
 			"problemMatcher": []
 		},
 		{
+			"label": "Run local AI workbench with saved cars",
+			"type": "process",
+			"command": "cargo",
+			"args": ["run", "--locked", "--manifest-path", "demo/Cargo.toml", "--features", "saved-cars"],
+			"options": { "cwd": "${workspaceFolder}" },
+			"problemMatcher": []
+		},
+		{
+			"label": "Test saved-car restart",
+			"type": "process",
+			"command": "cargo",
+			"args": ["test", "--locked", "--manifest-path", "demo/Cargo.toml", "--features", "saved-cars"],
+			"group": "test",
+			"problemMatcher": []
+		},
+		{
 			"label": "Format AI workbench",
 			"type": "process",
 			"command": "cargo",

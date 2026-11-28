@@ -1,4 +1,6 @@
 mod ai;
+#[cfg(feature = "saved-cars")]
+mod cars;
 #[cfg(test)]
 mod protocol_tests;
 mod rag;
@@ -19,6 +21,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 struct App {
+    #[cfg(feature = "saved-cars")]
+    cars: Option<cars::Store>,
     agents: Agents,
     guide: Guide,
     model: String,
@@ -141,18 +145,34 @@ fn agent_failure(error: &anyhow::Error, generic: &'static str) -> Failure {
 }
 
 async fn status(State(app): Shared) -> Json<Value> {
+    #[cfg(feature = "saved-cars")]
+    let saved = app.cars.is_some();
+    #[cfg(not(feature = "saved-cars"))]
+    let saved = false;
     Json(
-        json!({"model":app.model,"extraction":app.mode,"retrieval":app.guide.method(),"passages":app.guide.docs.len()}),
+        json!({"model":app.model,"extraction":app.mode,"retrieval":app.guide.method(),"passages":app.guide.docs.len(),"saved_cars":saved}),
     )
 }
 
 fn routes(app: App) -> Router {
-    Router::new()
+    let router = Router::new();
+    #[cfg(feature = "saved-cars")]
+    let router = router.merge(cars::routes());
+    router
         .route(
             "/",
             get(|| async { Html(include_str!("../web/index.html")) }),
         )
         .route("/api/status", get(status))
+        .route(
+            "/cars.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/cars.js"),
+                )
+            }),
+        )
         .route("/api/listing", post(listing))
         .route("/api/ask", post(ask))
         .route("/sources/{id}", get(source))
@@ -195,7 +215,17 @@ async fn main() -> Result<()> {
     } else {
         None
     };
-    let guide = Guide::new(encoder).await.map_err(|_| anyhow::anyhow!("Cannot initialize guide index; verify the bundled corpus and optional embedding server/model. No silent fallback."))?;
+    let guide = Guide::new(encoder)
+        .await
+        .context("Cannot initialize the bundled guide")?;
+    #[cfg(feature = "saved-cars")]
+    let cars = Some(
+        cars::Store::open(
+            std::path::Path::new(&setting("DEMO_CAR_DB").unwrap_or_else(|| "data/cars.db".into())),
+            setting("DEMO_ACCOUNT").unwrap_or_else(|| "local-buyer".into()),
+        )
+        .await?,
+    );
     let port: u16 = setting("DEMO_PORT")
         .unwrap_or_else(|| "8765".into())
         .parse()
@@ -212,6 +242,8 @@ async fn main() -> Result<()> {
     axum::serve(
         listener,
         routes(App {
+            #[cfg(feature = "saved-cars")]
+            cars,
             agents,
             guide,
             model: name,

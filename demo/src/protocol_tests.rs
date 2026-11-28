@@ -106,6 +106,8 @@ impl Harness {
         });
         let guide = Guide::new(enc).await.unwrap();
         let base = serve(routes(App {
+            #[cfg(feature = "saved-cars")]
+            cars: None,
             agents,
             guide,
             model: "test-chat".into(),

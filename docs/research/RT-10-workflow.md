@@ -1,0 +1,9 @@
+# RT-10 · First persistence spike
+
+**Choice for this slice:** use a small Rust state machine and [embedded SurrealDB with RocksDB](https://docs.rs/surrealdb/3.2.6/surrealdb/engine/local/struct.RocksDb.html), as in [svarog's knowledge facade](https://github.com/stasbern/svarog/blob/89697a712b40b5c01761819124cf81b54ae24cf7/src/rig/knowledge/mod.rs). A visit decision and one answer per inspection card can be represented as versioned data, not a suspended model conversation. The local demo account is configured on the server; it is not authentication.
+
+**Other candidates:** [graph-flow 0.8.1](https://docs.rs/crate/graph-flow/0.8.1) has WaitForInput, FanOutTask and optimistic locking, but its built-in stores are memory/PostgreSQL. Integration with the chosen embedded database needs an adapter. Its optional Rig integration targets a different Rig version than the demo. [langgraph 0.2.5](https://docs.rs/crate/langgraph/0.2.5) offers SQLite checkpointing but conflicts with fixed decision D2 (no LangGraph). Neither library is added to this checkpoint.
+
+**Scope:** this is the pause/resume portion of RT-10, not the full three-way benchmark. Graph-flow has only been reviewed, not run; a parallel comparables/known-problems spike is still outstanding. Do not treat the sample inspection sequence as model-specific diagnostic or buying advice.
+
+**Result:** the [process-level regression](../../demo/tests/saved_restart.rs) passed on Windows with SurrealDB SDK/core 3.2.6. It creates two cars using a test-only provider, submits three answers, kills the backend, removes the provider, switches the account, then relaunches the original account on the same database. The fourth card and all previous answers are identical. A concurrent duplicate is rejected; deletion does not affect the other car. This verifies local restart behavior, not a power-loss guarantee or production authentication.

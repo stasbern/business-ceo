@@ -59,7 +59,7 @@ fn norm(v: &[f64]) -> f64 {
 pub struct Guide {
     pub docs: Vec<Passage>,
     words: Vec<Vec<String>>,
-    semantic: Option<(Encoder, Vec<Vec<f64>>)>,
+    semantic: Option<(Encoder, tokio::sync::OnceCell<Vec<Vec<f64>>>)>,
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -116,21 +116,8 @@ impl Guide {
             .zip(&texts)
             .map(|(p, t)| words(&format!("{} {t}", p.title)))
             .collect();
-        let semantic = if let Some(e) = encoder {
-            let inputs = docs
-                .iter()
-                .zip(texts)
-                .map(|(p, t)| {
-                    e.document
-                        .replace("{title}", &p.title)
-                        .replace("{text}", &t)
-                })
-                .collect();
-            let vectors = e.encode(inputs).await?;
-            Some((e, vectors))
-        } else {
-            None
-        };
+        // A restart just to reopen an inspection must not require a live model.
+        let semantic = encoder.map(|e| (e, tokio::sync::OnceCell::new()));
         Ok(Self {
             docs,
             words,
@@ -153,7 +140,21 @@ impl Guide {
             }
         };
         add_ranking(lexical);
-        if let Some((e, docs)) = &self.semantic {
+        if let Some((e, cache)) = &self.semantic {
+            let docs = cache
+                .get_or_try_init(|| async {
+                    let inputs = self
+                        .docs
+                        .iter()
+                        .map(|p| {
+                            e.document
+                                .replace("{title}", &p.title)
+                                .replace("{text}", &format!("{}\n{}", p.en, p.de))
+                        })
+                        .collect();
+                    e.encode(inputs).await
+                })
+                .await?;
             let mut query_vectors = e.encode(vec![e.query.replace("{text}", query)]).await?;
             let q = query_vectors.pop().context("No query vector")?;
             ensure!(

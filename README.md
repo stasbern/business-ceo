@@ -1,5 +1,7 @@
 # Car Buying Agent · Austria
 
+**Checkpoint 03 — [save and resume a viewing](demo/README.md#save-and-resume-an-inspection):** an optional embedded database keeps the visit decision and each inspection answer. Reopening a car reads the saved record, not the model or a marketplace. The ordinary preview task still works without the native database dependency.
+
 **Checkpoint 02 — try it with your own model:** the [live AI demo](demo/README.md) serves a browser page from Rust. One Rig agent extracts quoted facts from pasted listings; another selects a cited answer from a small local guide. Start with **[setup for Inkling 2 Mini](demo/README.md#run-on-the-inkling-machine)**. The live path never substitutes the fictional checkpoint-01 results. The two crates have separate lockfiles so the original rules tests remain dependency-free.
 
 **Checkpoint 01 — should this car get a visit?** A small, offline Rust library exercises the first pricing and routing rules from the [requirements](Car_Buying_Agent_Austria_Requirements_for_Steps_0_to_2.md). It is not yet a buyer-facing application. No network, model server, database, credentials, or seller data are needed to build, test, or run this checkpoint.
@@ -35,4 +37,4 @@ The [screening function](src/lib.rs) expects one price per distinct peer, exclud
 
 ## Next checkpoint
 
-First run the [live acceptance probe](demo/README.md#verify-the-live-model) on the Inkling machine. RT-10 remains separate: save a fixture car and an inspection answer to embedded storage, restart the process, and prove the next card is shown without a new search. The [RT-1 source review](docs/research/RT-1-svarog.md) records the baseline and what the live demo reuses. Live marketplaces remain disabled.
+The [RT-10 spike](docs/research/RT-10-workflow.md) covers the inspection pause and restart; independent comparables/known-problems lookups are still to be tested. The [live acceptance probe](demo/README.md#verify-the-live-model) exercises the actual Inkling setup. Live marketplaces remain disabled.
