@@ -70,6 +70,18 @@
 			"problemMatcher": []
 		},
 		{
+			"label": "Install pinned willhaben MCP",
+			"detail": "Node 22+, npm and git. Installs only under ignored data/tools. Does not grant access or retrieve a posting.",
+			"type": "process", "command": "node", "args": ["demo/tools/install-willhaben-mcp.cjs"],
+			"options": { "cwd": "${workspaceFolder}" }, "problemMatcher": []
+		},
+		{
+			"label": "Verify willhaben MCP offline",
+			"detail": "Run after installing the pinned MCP and Node. Uses synthetic fixtures, never the marketplace.",
+			"type": "process", "command": "cargo", "args": ["test","--locked","--manifest-path","demo/Cargo.toml","--bin","car-agent-live","real_mcp_stdio_reads_one_offline_posting","--","--ignored"],
+			"options": { "cwd": "${workspaceFolder}" }, "group": "test", "problemMatcher": []
+		},
+		{
 			"label": "Test unsigned purchase draft",
 			"detail": "Node 22+. Three offline checks; set OEAMTC_BLANK_PDF to also test your own supported private-sale blank.",
 			"type": "process",

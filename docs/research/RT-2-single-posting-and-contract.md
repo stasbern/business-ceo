@@ -1,5 +1,7 @@
 # One submitted posting and the buyer's private form · 28 November 2026
 
+**Checkpoint 10 update (supersedes the CP09 implementation choices below):** the upstream source’s `willhaben_get_listing` now runs via an actual local stdio process, with a legacy MCP handshake, bounded response and timeout. The source’s HTTP client throws on 403/429; its allowlisted ID-to-detail redirect is part of the one logical tool call. Use a single native HTTPS GET only when the MCP executable/script is missing before a call. Never switch transports after an error. Permission may be recorded once for an installation when its actual grant covers single submitted links, or limited to specified IDs. The buyer enters only a link. The official unchanged blank is now retrieved on the buyer's action for the private loopback instance (fixed URL, checked hash, memory-only); it is not redistributed in the repository. No PDF upload and no buyer data in the request. See the [current operator steps](../../demo/README.md#one-posting-to-an-unsigned-draft).
+
 **Owner scope:** willhaben only, one link supplied by the buyer. Comparable data will be provided separately. Do not collect searches, seller profiles or other Austrian sites. This supersedes implementation of M-1's search method and RT-3 for this checkpoint; neither is marked done.
 
 ## RT-2: capabilities are not access rights

@@ -1,4 +1,5 @@
 //! One user-supplied willhaben car detail. No discovery, alternate endpoints or redirects.
+mod mcp;
 use super::{Failure, failure};
 use axum::http::StatusCode;
 use regex::Regex;
@@ -15,12 +16,11 @@ use url::Url;
 
 pub(super) const MAX_BYTES: usize = 2 * 1024 * 1024;
 const DAY: Duration = Duration::from_secs(86_400);
-const BAD_LINK: &str = "Use the full HTTPS link to one willhaben used-car posting, not a search, profile or short link. Or paste the advert text.";
-const NO_ACCESS: &str = "No automated access is authorized for this willhaben posting. Nothing was fetched. Paste the advert text or import a saved HTML copy you may use.";
-const BLOCKED: &str = "Willhaben blocked access or returned a login, redirect or rate limit. No retry. Paste the advert text instead.";
-const UNREADABLE: &str =
-    "No matching, readable car details for this posting. Paste the advert text instead.";
-const TOO_LARGE: &str = "The posting exceeds 2 MiB. Paste the vehicle details instead.";
+const BAD_LINK: &str = "Enter the full HTTPS link to one willhaben used-car posting, not a search, profile or short link.";
+const NO_ACCESS: &str = "This installation has no permission configured for this posting. No marketplace request was made.";
+const BLOCKED: &str = "Willhaben declined access or the posting requires a login. Import stopped; no alternative request was made.";
+const UNREADABLE: &str = "The posting is unavailable or its vehicle details could not be verified. No review was substituted.";
+const TOO_LARGE: &str = "The posting exceeds the 2 MiB import limit.";
 
 #[derive(Debug)]
 pub(super) struct Link {
@@ -107,6 +107,10 @@ pub(super) fn parse(bytes: &[u8], id: &str) -> Result<Fields, Failure> {
     let ad = data
         .pointer("/props/pageProps/advertDetails")
         .ok_or_else(err)?;
+    vehicle_fields(ad, id)
+}
+fn vehicle_fields(ad: &Value, id: &str) -> Result<Fields, Failure> {
+    let err = || failure(StatusCode::UNPROCESSABLE_ENTITY, UNREADABLE);
     if ad["id"].as_str() != Some(id)
         && ad["id"].as_u64().map(|n| n.to_string()).as_deref() != Some(id)
     {
@@ -131,11 +135,35 @@ pub(super) fn parse(bytes: &[u8], id: &str) -> Result<Fields, Failure> {
             .unwrap()
     });
     static TITLE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:VW|Volkswagen)[ -]+Golf(?:[ -]+(?:Sportsvan|Plus|Cabriolet|Cabrio|VIII|VII|VI|MK\s*[678]|[678])(?:\.5)?)?\b(?:[ -]+(?:Variant|Sportsvan|Plus|Cabriolet|Cabrio))?").unwrap()
+        Regex::new(r"(?i)\b(?:(?:VW|Volkswagen)[ -]+Golf(?:[ -]+(?:Sportsvan|Plus|Cabriolet|Cabrio|VIII|VII|VI|V|MK\s*[5678]|[5678])(?:\.5)?)?\b(?:[ -]+(?:Variant|Sportsvan|Plus|Cabriolet|Cabrio))?|Audi\s+A[46](?:\s+(?:Avant|Limousine|allroad))?\s+[BC][6-9](?:\s+(?:e-tron|allroad))?|BMW\s+(?:(?:3er|3[0-9]{2}[a-z]{0,2})\s+)?(?:E9[0-3]|F3[01]|G2[01]))\b").unwrap()
     });
     static ENGINE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\b[1-6][.,]\d\s*(?:TDI|TSI|TFSI|FSI)\b").unwrap());
+    static EXPLICIT_EZ: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:EZ|Erstzulassung)\s*[:.]?\s*((?:[01]?\d[./-])?(?:19|20)\d\d)\b")
+            .unwrap()
+    });
+    static BODY_KM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:Kilometerstand|Laufleistung)\s*:\s*([0-9][0-9., ]{0,12}?)\s*km\b")
+            .unwrap()
+    });
+    static BODY_GEAR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\bGetriebe\s*:\s*(Schaltgetriebe|Automatikgetriebe|DSG|DQ[ -]?200)\b")
+            .unwrap()
+    });
+    static BODY_ENGINE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\bMotor\s*:\s*([1-6][.,]\d\s*(?:TDI|TSI|TFSI|FSI))\b").unwrap()
+    });
     if let Some(title) = ad["description"].as_str() {
+        if let Some((_, quote)) = super::models::matched(title) {
+            insert("vehicle", quote);
+        }
+        static VARIANT: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)\b(?:e[ -]?tron|RS[46]|S[46]|CrossGolf|Sportsvan|Plus|Jetta|M3|i4|Cabriolet|Cabrio)\b").unwrap()
+        });
+        if let Some(m) = VARIANT.find(title) {
+            insert("version", m.as_str());
+        }
         for m in TITLE.find_iter(title) {
             insert("vehicle", m.as_str());
         }
@@ -150,6 +178,34 @@ pub(super) fn parse(bytes: &[u8], id: &str) -> Result<Fields, Failure> {
         .into_iter()
         .flatten()
     {
+        // The MCP and direct transports both read the description, but retain only bounded vehicle quotes,
+        // not arbitrary prose, embedded instructions, addresses or contact information.
+        if matches!(a["name"].as_str(), Some("DESCRIPTION" | "BODY_DYN")) {
+            for body in a["values"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|s| s.len() <= 16_384)
+            {
+                let html = Html::parse_fragment(body);
+                let text = html.root_element().text().collect::<Vec<_>>().join(" ");
+                for (field, pattern) in [
+                    ("km", &*BODY_KM),
+                    ("gearbox", &*BODY_GEAR),
+                    ("engine", &*BODY_ENGINE),
+                ] {
+                    for m in pattern.captures_iter(&text) {
+                        insert(field, m[1].trim());
+                    }
+                }
+                for m in EXPLICIT_EZ.captures_iter(&text) {
+                    if DATE.is_match(&m[1]) {
+                        insert("registration", &m[1]);
+                    }
+                }
+            }
+        }
         for v in a["values"]
             .as_array()
             .into_iter()
@@ -259,11 +315,22 @@ struct Cache {
 }
 pub(super) struct Importer {
     authorized: BTreeSet<String>,
+    permitted_links: bool,
+    mcp: mcp::Server,
     cache: Mutex<Cache>,
 }
 impl Importer {
+    pub fn configured() -> Self {
+        let mut i = Self::new(&crate::ai::setting("WILLHABEN_AUTHORIZED_IDS").unwrap_or_default());
+        i.permitted_links = crate::ai::setting("WILLHABEN_ACCESS").as_deref()
+            == Some("publisher-permitted-single-links");
+        i.mcp = mcp::Server::configured();
+        i
+    }
     pub fn new(ids: &str) -> Self {
         Self {
+            permitted_links: false,
+            mcp: mcp::Server::default(),
             authorized: ids
                 .split(',')
                 .map(str::trim)
@@ -275,6 +342,14 @@ impl Importer {
     }
     pub async fn fetch(&self, link: &Link) -> Result<Imported, Failure> {
         self.fetch_with(link, || async {
+            if let Some(fields) = self.mcp.lookup(link).await? {
+                return Ok((fields, "willhaben MCP"));
+            }
+            // Only absence before a tool call permits direct GET, never a tool/marketplace denial.
+            #[cfg(test)]
+            if self.mcp.fixtures.is_some() {
+                return Err(unavailable());
+            }
             let client = reqwest::Client::builder()
                 .https_only(true)
                 .no_proxy()
@@ -290,23 +365,26 @@ impl Importer {
                 .send()
                 .await
                 .map_err(|_| unavailable())?;
-            read_response(response).await
+            Ok((
+                parse(&read_response(response).await?, &link.id)?,
+                "direct HTTPS",
+            ))
         })
         .await
     }
     async fn fetch_with<F, Fut>(&self, link: &Link, get: F) -> Result<Imported, Failure>
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<Vec<u8>, Failure>>,
+        Fut: std::future::Future<Output = Result<(Fields, &'static str), Failure>>,
     {
-        if !self.authorized.contains(&link.id) {
+        if !self.permitted_links && !self.authorized.contains(&link.id) {
             return Err(failure(StatusCode::FORBIDDEN, NO_ACCESS));
         }
         // A single short bounded request. Never queue another buyer action behind it.
         let mut c = self.cache.try_lock().map_err(|_| {
             failure(
                 StatusCode::TOO_MANY_REQUESTS,
-                "Another import is in progress. Paste the text or try later.",
+                "Another import is in progress. Try again when it finishes.",
             )
         })?;
         c.entries.retain(|_, (t, _)| t.elapsed() < DAY);
@@ -321,18 +399,18 @@ impl Importer {
         if c.last.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
             return Err(failure(
                 StatusCode::TOO_MANY_REQUESTS,
-                "Please wait before importing another posting, or paste its text.",
+                "Please wait before importing another posting.",
             ));
         }
         c.last = Some(Instant::now());
-        let bytes = match get().await {
+        let (fields, method) = match get().await {
             Err(e) if e.0 == StatusCode::FORBIDDEN => {
                 c.blocked = Some(Instant::now());
                 return Err(e);
             }
             other => other?,
         };
-        let v = Imported::new(link, parse(&bytes, &link.id)?, "fetched posting");
+        let v = Imported::new(link, fields, method);
         if c.entries.len() >= 32
             && let Some(old) = c
                 .entries
@@ -350,7 +428,7 @@ impl Importer {
 fn unavailable() -> Failure {
     failure(
         StatusCode::BAD_GATEWAY,
-        "The posting could not be fetched. Paste the advert text instead.",
+        "The posting could not be fetched. Check that the link still opens on willhaben.",
     )
 }
 async fn read_response(mut r: reqwest::Response) -> Result<Vec<u8>, Failure> {
@@ -445,7 +523,7 @@ mod tests {
             StatusCode::FORBIDDEN
         );
         let i = Importer::new(&format!("{},2", link.id));
-        let good = || async { Ok(HTML.to_vec()) };
+        let good = || async { Ok((parse(HTML, &link.id)?, "direct HTTPS")) };
         let first = i.fetch_with(&link, good).await.unwrap();
         let again = i.fetch_with(&link, no_get).await.unwrap();
         assert_eq!(again.method, "24-hour cache");

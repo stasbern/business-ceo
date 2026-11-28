@@ -1,5 +1,5 @@
 'use strict';
-// Operates only on a user-selected, byte-identical publisher blank in this tab.
+// Operates only on a byte-identical publisher blank, retrieved on the buyer's explicit action.
 // No request in this module carries vehicle data, private details, a PDF or observations.
 const blankSha256='006703bb1ccf7908ad980eb57b3b43cf15a002bf1e26c1be95fc7f50611d408f';
 const draftInputs=['make','model','reg','km','price','vin','buyer','buyer-address','seller','seller-address'];
@@ -11,7 +11,7 @@ function dealer(r){return r.posting?.fields?.seller_type==='Händler'||/\b(?:dea
 function initDraft(r){
   clearDraft();const blocked=dealer(r);el('draft-form').hidden=blocked;el('draft-intro').textContent=blocked?'This listing identifies a dealer. The ÖAMTC private-to-private form does not apply.':'For a private-to-private sale only. Review the vehicle facts; add only defects you can document. The asking price is never copied into the agreed price.';
   const f=r.posting?.fields||{},g=r.title==='Volkswagen Golf Mk7';
-  el('d-make').value=f.make||sourced(r,'make')||(g?'Volkswagen':'');el('d-model').value=f.model||sourced(r,'model')||(g?'Golf Mk7':'');
+  el('d-make').value=f.make||sourced(r,'make')||r.matched_make||(g?'Volkswagen':'');el('d-model').value=f.model||sourced(r,'model')||r.matched_vehicle?.replace(/^(?:Audi|BMW|Volkswagen|VW)\s+/i,'')||(g?'Golf Mk7':'');
   el('d-reg').value=f.registration||r.year||'';el('d-km').value=r.km??'';
 }
 function addDefect(what='',proof='',check=null){if(el('defects').children.length>=8)return null;
@@ -47,7 +47,7 @@ function draftChanged(){draftRevision++;dropPdf();el('draft-status').textContent
 function pdfLibrary(){if(!libraryPromise)libraryPromise=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='/vendor/pdf-lib.js';s.onload=resolve;s.onerror=()=>{libraryPromise=null;reject(Error('The local PDF library could not be loaded.'));};document.head.append(s);});return libraryPromise;}
 async function fillPrivateForm(bytes,d){
   const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
-  if(digest!==blankSha256)throw Error('This is not the supported blank September 2026 ÖAMTC form. No fields were changed. Get the blank from the publisher; do not upload a completed form.');
+  if(digest!==blankSha256)throw Error('This is not the supported blank September 2026 ÖAMTC form. No fields were changed.');
   if(!globalThis.PDFLib)await pdfLibrary();const {PDFDocument}=globalThis.PDFLib;
   // This exact, small, hash-checked form does not need timer-based parsing/saving slices
   // (background/embedded browser tabs can suspend those timers indefinitely).
@@ -76,8 +76,8 @@ if(typeof document==='undefined' && typeof module==='object'){
 el('add-defect').onclick=()=>addDefect();
 el('draft-form').addEventListener('input',e=>{if(e.target.closest('#defects'))updateNote();else if(e.target.id!=='d-checked')draftChanged();else{draftRevision++;dropPdf();el('draft-status').textContent='';}});
 el('draft-form').onsubmit=async e=>{e.preventDefault();if(!active||dealer(active)||draftBusy||!el('d-checked').checked)return;
-  const rev=draftRevision,file=el('blank').files[0];dropPdf();if(!file||file.size!==170875){el('draft-status').textContent='Select the supported unmodified September 2026 publisher PDF. Nothing was generated.';return;}
-  try{draftBusy=true;el('fill-pdf').disabled=true;el('draft-status').textContent='Preparing the draft in this tab…';const result=await fillPrivateForm(await file.arrayBuffer(),draftData());if(rev!==draftRevision)return;
+  const rev=draftRevision,data=draftData();dropPdf();
+  try{draftBusy=true;el('fill-pdf').disabled=true;el('draft-status').textContent='Getting the ÖAMTC blank and filling your draft in this tab…';const response=await fetch('/api/buyer/contract-blank',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:controller.signal});if(!response.ok){const e=await response.json().catch(()=>({}));throw Error(e.error||'The ÖAMTC blank is unavailable. Your entries are still here.');}if(rev!==draftRevision)return;const result=await fillPrivateForm(await response.arrayBuffer(),data);if(rev!==draftRevision)return;
     draftUrl=URL.createObjectURL(new Blob([result],{type:'application/pdf'}));el('draft-download').href=draftUrl;el('draft-download').hidden=false;el('draft-status').textContent='Unsigned draft ready. Read every page and complete open items with the seller.';
   }catch(err){if(rev===draftRevision)el('draft-status').textContent=err.message.includes('encode')?'This form font cannot represent one of the characters. Nothing was exported. Use the original fillable form for those entries.':err.message;}finally{draftBusy=false;el('fill-pdf').disabled=false;}};
 }

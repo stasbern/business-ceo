@@ -4,7 +4,7 @@
 
 **Track the work:** the [checkpoint roadmap](ROADMAP.md) lists what's verified, what's next, and a buyer-facing test for each milestone.
 
-**Checkpoint 09 — [one willhaben posting → unsigned purchase draft](demo/README.md#one-posting-to-an-unsigned-draft).** Paste a full car-posting link. A permitted single-page fetch fills the brief; otherwise use the linked text or saved-page fallback. No comparable search. Confirm defects at the viewing and fill your own blank ÖAMTC PDF locally. An asking price is not an agreed price.
+**Checkpoint 10 — [posting link → sourced review → unsigned ÖAMTC PDF](demo/README.md#one-posting-to-an-unsigned-draft).** Enter just the willhaben car link. The specified willhaben MCP reads one authorized ad; if the tool is not installed, the app uses a direct HTTPS GET. The buyer never has to copy the description. Twelve additional Audi, BMW and Golf guides provide their own market rows and viewing checks. The draft button obtains the blank from ÖAMTC; no template upload, seller contact or signature.
 
 **Checkpoint 07 — [negotiation worksheet](demo/README.md#try-the-negotiation-worksheet):** use saved observations, dated asks and repair estimates to calculate and explain an offer range or a walk-away decision. Budgets stay separate from the comparable-car median. [Check Inkling + Nomic](demo/README.md#verify-the-live-model), then ask for a cited answer from the guide saved for a particular car; neither model calculates prices.
 

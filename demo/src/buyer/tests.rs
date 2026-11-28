@@ -1,5 +1,71 @@
 use super::*;
 
+#[tokio::test]
+async fn annual_guides_never_invent_joint_tiers_or_borrow_another_models_checks() {
+    let d = tempfile::tempdir().unwrap();
+    mirror(d.path());
+    let example = "# Buying Guide: Audi A4 B7 (2004–2009), Austria\n## Market in Austria\n| Mileage band | Asking price (p25–p75, median) |\n| All mileages | €1–99 (€10), n=75 |\n\n| First registered | Asking price (p25–p75, median) |\n| --- | --- |\n| 2006 | €2,000–€6,000 (€3,450), n=12 |\n| 2007 | too few (n=3) |\n\nSource: test snapshot, saved 28 Nov 2026.\n## Top-3 checks at a viewing\n1. **Look at the records.**\n   - Ask to see the last inspection report for this Audi.\n   - **Bad result:** Do not promote this marker.\n";
+    std::fs::write(d.path().join("audi-a4-b7.md"), example).unwrap();
+    let b = app(d.path()).await;
+    for (name, year, expected) in [
+        ("Audi A4 B7", 2006, Some(3450)),
+        ("Audi A4 B7", 2007, None),
+        ("Audi A4 B7", 2016, None),
+        ("Audi A4", 2006, None),
+        ("Audi A4 B7 and Audi A4 B8", 2006, None),
+        ("Audi A6 C8 e-tron", 2024, None),
+    ] {
+        let Json(r) = review(
+            State(b.clone()),
+            Json(Input::Listing {
+                text: format!("{name}, EZ {year}, 160000 km, €4500"),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r["market"]["median"].as_i64(), expected, "{name} / {year}");
+        assert!(r["cooling_limit"].is_null());
+        if expected.is_some() {
+            assert_eq!(r["market"]["basis"], "registration_year");
+            assert_eq!(r["focus"], "viewing");
+            assert!(
+                r["checks"][0]["source"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("/research/audi-a4-b7/")
+            );
+        } else if year != 2007 {
+            assert!(r["market"].is_null());
+        }
+    }
+    let Json(t) = tip(
+        State(b.clone()),
+        Json(Tip {
+            focus: Focus::Viewing,
+            guide: Some("audi-a4-b7".into()),
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        t["source"]
+            .as_str()
+            .unwrap()
+            .starts_with("/research/audi-a4-b7/")
+    );
+    assert!(!t.to_string().contains("promote"));
+    let Json(t) = tip(
+        State(b),
+        Json(Tip {
+            focus: Focus::Viewing,
+            guide: Some("audi-a6-c8".into()),
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(t["quote"].is_null());
+}
+
 const GUIDE: &str = "# Buying Guide: VW Golf Mk7\n\nNov 28, 2026 · Test\n\n## Market in Austria\n| First registered | Typical mileage | Under 100,000 km | 100,000–149,999 km | 150,000 km and more | All mileages |\n| --- | --- | --- | --- | --- | --- |\n| 2015–2016 | 165,000 km | Too few (3) | €8,000–12,000 (€10,000), n=7 | €6,800–10,650 (€8,750), n=19 | €1–99,999 (€7,000), n=29 |\nSource: saved 28 Nov 2026.\n## Known faults\n| Cooling | Plastic thermostat module leaks | 2.0 TDI | Dried coolant residue | Sourced | Test |\n| Body | Water gets in through a drain | All | Damp carpet | Sourced | Test |\n## Top-3 checks at a viewing\n   - With the engine cold, check the coolant level.\n   - Read the last §57a inspection report for noted wear.\n## Walk away, deduct or ignore\n| Coolant residue or low coolant on a 2.0 TDI, no invoice for the thermostat module | Deduct | Up to €1,275 in this fixture | Sourced |\n## Rejected claim\nNever recommend a timing chain on this basis.\n";
 const PLAYBOOK: &str = "# OEM playbook\n## Inputs\n- Vehicle: make, model, generation and registration.\n- Target part: identify its location.\n## Step 5 — VIN-exact confirmation\n- Cross-check equipment codes before confirming a part number.\n## Guardrails\nDo not treat this as fitment data.\n";
 pub(crate) fn mirror(dir: &std::path::Path) {
@@ -15,6 +81,7 @@ async fn app(dir: &std::path::Path) -> Arc<Buyer> {
         research: Research::load(dir, &Guide::new(None).await.unwrap()),
         agents: None,
         postings: posting::Importer::new(""),
+        blank: blank::Blank::default(),
     })
 }
 #[test]
@@ -108,7 +175,15 @@ async fn retrieval_uses_only_the_right_document_and_links_the_actual_section() {
         (Focus::Cooling, "/research/golf/"),
         (Focus::Parts, "/research/parts/"),
     ] {
-        let Json(v) = tip(State(b.clone()), Json(Tip { focus: f })).await.unwrap();
+        let Json(v) = tip(
+            State(b.clone()),
+            Json(Tip {
+                focus: f,
+                guide: None,
+            }),
+        )
+        .await
+        .unwrap();
         let src = v["source"].as_str().unwrap();
         assert!(src.starts_with(path));
         let (loc, line) = src
@@ -181,7 +256,12 @@ async fn blocked_link_paste_and_saved_copy_use_same_review_without_fixture_leaka
         .await
         .unwrap_err();
     assert_eq!(denied.0, StatusCode::FORBIDDEN);
-    assert!(denied.1.0["error"].as_str().unwrap().contains("Paste"));
+    assert!(
+        denied.1.0["error"]
+            .as_str()
+            .unwrap()
+            .contains("No marketplace request")
+    );
     let Json(p) = review(
         State(b.clone()),
         Json(Input::PastedPosting {

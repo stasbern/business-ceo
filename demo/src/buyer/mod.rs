@@ -1,4 +1,6 @@
 //! Buyer entry point: one listing in, one plain-language brief out. No database or live marketplace needed.
+mod blank;
+mod models;
 mod posting;
 mod research;
 #[cfg(test)]
@@ -33,10 +35,12 @@ pub enum Focus {
     Gearbox,
     Body,
     Parts,
+    Viewing,
 }
 impl Focus {
     fn query(self) -> &'static str {
         match self {
+            Self::Viewing => "Which checks should I make at the viewing of this generation?",
             Self::Cooling => {
                 "What should I check with the engine cold for coolant loss on the Golf VII 2.0 TDI?"
             }
@@ -54,6 +58,7 @@ struct Buyer {
     research: Research,
     agents: Option<Arc<Agents>>,
     postings: posting::Importer,
+    blank: blank::Blank,
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -67,15 +72,15 @@ enum Input {
 #[serde(deny_unknown_fields)]
 struct Tip {
     focus: Focus,
+    guide: Option<String>,
 }
 
 pub fn routes(dir: &FsPath, base: &Guide, agents: Option<Arc<Agents>>) -> Router {
     let b = Arc::new(Buyer {
         research: Research::load(dir, base),
         agents,
-        postings: posting::Importer::new(
-            &crate::ai::setting("WILLHABEN_AUTHORIZED_IDS").unwrap_or_default(),
-        ),
+        postings: posting::Importer::configured(),
+        blank: blank::Blank::default(),
     });
     Router::new()
         .route(
@@ -101,6 +106,17 @@ pub fn routes(dir: &FsPath, base: &Guide, agents: Option<Arc<Agents>>) -> Router
             }),
         )
         .route("/api/buyer/review", post(review))
+        .route(
+            "/api/buyer/contract-blank",
+            post(
+                |State(b): State<Arc<Buyer>>, Json(_): Json<crate::Empty>| async move {
+                    Ok::<_, Failure>((
+                        [(header::CONTENT_TYPE, "application/pdf")],
+                        b.blank.get().await?,
+                    ))
+                },
+            ),
+        )
         .route(
             "/draft.js",
             get(|| async {
@@ -225,20 +241,20 @@ fn identify(s: &str) -> Identity {
 
 #[derive(Serialize)]
 struct Check {
-    title: &'static str,
-    action: &'static str,
+    title: String,
+    action: String,
     question: &'static str,
     source: String,
 }
 fn checks(r: &Research, focus: Focus) -> Vec<Check> {
     let mut list = vec![];
-    let mut add = |section, needle: &str, title, action, question| {
+    let mut add = |section, needle: &str, title: &str, action: &str, question| {
         if let Some((n, _)) = r.line("golf", section, |s| {
             s.contains(needle) && (section != "known-faults" || research::usable_row(s, 4))
         }) {
             list.push(Check {
-                title,
-                action,
+                title: title.into(),
+                action: action.into(),
                 question,
                 source: source("golf", section, n),
             })
@@ -373,10 +389,20 @@ async fn build_review(
             i.mk7 = identify(&format!("{make} {model}. {text}")).mk7;
         }
     }
-    let covered = i.mk7
+    let matched = models::matched(&text);
+    let other = matched.filter(|(m, _)| {
+        !i.mk7
+            && i.year.is_none_or(|y| (m.years.0..=m.years.1).contains(&y))
+            && b.research.docs.contains_key(m.id)
+    });
+    let mk7_covered = i.mk7
+        && matched.is_none()
         && i.year.is_none_or(|y| (2012..=2020).contains(&y))
         && b.research.docs.contains_key("golf");
-    let market = if covered {
+    let covered = mk7_covered || other.is_some();
+    let market = if let Some((m, _)) = other {
+        i.year.and_then(|y| b.research.market_for(m.id, y, i.km))
+    } else if mk7_covered {
         i.year.zip(i.km).and_then(|(y, k)| b.research.market(y, k))
     } else {
         None
@@ -386,11 +412,9 @@ async fn build_review(
         .and_then(|c| c.median)
         .zip(i.ask)
         .map(|(m, a)| i64::from(a) - 100 * i64::from(m));
-    let price_note = if !i.mk7 {
-        "This guide is for the VW Golf Mk7. It cannot price a different or unidentified generation."
-    } else if !covered {
-        "No applicable buying guide is available for this car."
-    } else if i.year.is_none() || i.km.is_none() {
+    let price_note = if !covered {
+        "No applicable guide for this make, generation and registration. The year alone does not establish a generation."
+    } else if i.year.is_none() || (mk7_covered && i.km.is_none()) {
         "The guide needs a clear first-registration year and mileage to choose a comparison group."
     } else if market.as_ref().is_some_and(|c| c.n < 5) {
         "The guide recorded fewer than five cars in this group. That is too few to judge the price."
@@ -401,7 +425,9 @@ async fn build_review(
     } else {
         "These are asking prices from a dated guide, not sale prices or a recommended offer."
     };
-    let cards = if covered {
+    let cards = if let Some((m, _)) = other {
+        b.research.model_checks(m.id)
+    } else if mk7_covered {
         checks(&b.research, i.focus)
     } else {
         vec![]
@@ -413,7 +439,7 @@ async fn build_review(
         .zip(i.ask)
         .is_some_and(|(h, a)| i64::from(a) > i64::from(h) * 100);
     let next = if !covered {
-        if !b.research.docs.contains_key("golf") {
+        if !b.research.docs.keys().any(|id| *id != "parts") {
             "The buying guide isn’t available on this workbench yet."
         } else {
             "This car is outside the guide’s coverage."
@@ -444,23 +470,29 @@ async fn build_review(
     if i.ask.is_none() {
         questions.push("Wie hoch ist der Angebotspreis in Euro?");
     }
-    if !i.mk7 {
+    if !covered {
         questions.push("Um welche Modellgeneration handelt es sich genau?");
     }
     if above {
         questions.push("Welche Ausstattung oder belegten Arbeiten erklären den höheren Preis?");
     }
-    questions.extend(cards.iter().map(|c| c.question));
+    for c in &cards {
+        if !questions.contains(&c.question) {
+            questions.push(c.question)
+        }
+    }
     if questions.is_empty() {
         questions.push("Könnten Sie mir bitte die vorhandenen Servicebelege zeigen?");
     }
     questions.truncate(3);
-    let cooling_limit = if covered && i.focus == Focus::Cooling {
+    let cooling_limit = if mk7_covered && i.focus == Focus::Cooling {
         b.research.line("golf","walk-away-deduct-or-ignore",|l|l.starts_with("| Coolant residue or low coolant on a 2.0 TDI") && research::usable_row(l,3)).and_then(|(n,l)|{let row:Vec<_>=l.trim_matches('|').split('|').map(str::trim).collect();Some(json!({"estimate":row.get(2)?,"source":source("golf","walk-away-deduct-or-ignore",n)}))})
     } else {
         None
     };
-    let title = if i.mk7 {
+    let title = if let Some((m, _)) = other {
+        format!("{} {}", m.make, m.kind)
+    } else if i.mk7 {
         "Volkswagen Golf Mk7".to_owned()
     } else {
         let fields = &provenance["fields"];
@@ -477,13 +509,26 @@ async fn build_review(
             })
             .unwrap_or_else(|| "Your listing".into())
     };
+    let focus = if let Some((m, _)) = other {
+        b.research
+            .viewing
+            .contains_key(m.id)
+            .then_some(Focus::Viewing)
+    } else {
+        (mk7_covered && b.research.indexes.contains_key(&i.focus)).then_some(i.focus)
+    };
     Ok(Json(
-        json!({"sample":sample,"posting":provenance,"listing":text,"reader":reader,"facts":extracted,"title":title,"year":i.year,"km":i.km,"ask_cents":i.ask,"market":market,"difference_cents":diff,"price_note":price_note,"next":next,"checks":cards,"seller_message":format!("Guten Tag! {} Vielen Dank!",questions.join(" ")),"focus":if covered && b.research.indexes.contains_key(&i.focus){Some(i.focus)}else{None},"ai":b.agents.is_some(),"parts":b.research.indexes.contains_key(&Focus::Parts),"cooling_limit":cooling_limit}),
+        json!({"sample":sample,"posting":provenance,"listing":text,"reader":reader,"facts":extracted,"title":title,"matched_vehicle":other.map(|(_,v)|v),"matched_make":other.map(|(m,_)|m.make),"guide":other.map(|(m,_)|m.id),"year":i.year,"km":i.km,"ask_cents":i.ask,"market":market,"difference_cents":diff,"price_note":price_note,"next":next,"checks":cards,"seller_message":format!("Guten Tag! {} Vielen Dank!",questions.join(" ")),"focus":focus,"ai":b.agents.is_some(),"parts":b.research.indexes.contains_key(&Focus::Parts),"cooling_limit":cooling_limit}),
     ))
 }
 
 async fn tip(State(b): State<Arc<Buyer>>, Json(t): Json<Tip>) -> Result<Json<Value>, Failure> {
-    let Some(idx) = b.research.indexes.get(&t.focus) else {
+    let index = match (t.focus, t.guide.as_deref()) {
+        (Focus::Viewing, Some(id)) => b.research.viewing.get(id),
+        (_, None) => b.research.indexes.get(&t.focus),
+        _ => None,
+    };
+    let Some(idx) = index else {
         return Ok(Json(
             json!({"quote":null,"reason":"No matching passage is available in the mirrored research."}),
         ));
