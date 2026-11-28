@@ -2,6 +2,15 @@
 	"version": "2.0.0",
 	"tasks": [
 		{
+			"label": "Run buyer review",
+			"detail": "Open http://127.0.0.1:8765 and choose Review the example Golf. No database or model required for the basic review.",
+			"type": "process",
+			"command": "cargo",
+			"args": ["run", "--locked", "--manifest-path", "demo/Cargo.toml"],
+			"options": { "cwd": "${workspaceFolder}" },
+			"problemMatcher": []
+		},
+		{
 			"label": "Test offline checkpoint",
 			"type": "shell",
 			"command": "cargo",

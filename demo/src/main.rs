@@ -1,4 +1,5 @@
 mod ai;
+mod buyer;
 #[cfg(feature = "saved-cars")]
 mod cars;
 mod market_examples;
@@ -27,7 +28,7 @@ struct App {
     model_guides: Arc<model_guides::Catalog>,
     #[cfg(feature = "saved-cars")]
     cars: Option<cars::Store>,
-    agents: Agents,
+    agents: Arc<Agents>,
     guide: Guide,
     model: String,
     mode: String,
@@ -233,7 +234,7 @@ fn routes(app: App) -> Router {
     let router = router.merge(cars::routes());
     router
         .route(
-            "/",
+            "/workbench",
             get(|| async { Html(include_str!("../web/index.html")) }),
         )
         .route("/api/status", get(status))
@@ -298,6 +299,13 @@ async fn main() -> Result<()> {
         Err(err) if err.not_found() => (),
         Err(_) => anyhow::bail!("Invalid .env configuration (values suppressed)"),
     }
+    let research_dir = setting("BUYER_RESEARCH_DIR").unwrap_or_else(|| "docs/research".into());
+    if !check_only && setting("BASE_MODEL").is_none() && setting("EMBEDDING_MODEL").is_none() {
+        let guide = Guide::new(None).await?;
+        let buyer = buyer::routes(std::path::Path::new(&research_dir), &guide, None);
+        let info=Router::new().route("/workbench",get(||async{Html("<meta charset=utf-8><title>Advanced tools</title><p>The advanced workbench needs a configured chat endpoint. The buyer review works without one.</p><a href='/'>Return to buyer review</a>")})).layer(middleware::from_fn(local_only));
+        return serve_ui(buyer.merge(info), "local research · no AI configured").await;
+    }
     let url = setting("LLM_BASE_URL")
         .context("Set LLM_BASE_URL to your local OpenAI-compatible /v1 endpoint")?;
     let name = setting("BASE_MODEL")
@@ -314,7 +322,7 @@ async fn main() -> Result<()> {
             url::Url::parse(&url)?.origin().ascii_serialization()
         );
     }
-    let agents = Agents::new(&provider, &name, &mode)?;
+    let agents = Arc::new(Agents::new(&provider, &name, &mode)?);
     let encoder = if let Some(model) = setting("EMBEDDING_MODEL") {
         let endpoint = setting("EMBEDDING_BASE_URL").unwrap_or_else(|| url.clone());
         let emb_key = setting("EMBEDDING_API_KEY")
@@ -381,6 +389,28 @@ async fn main() -> Result<()> {
         )
         .await?,
     );
+    let buyer = buyer::routes(
+        std::path::Path::new(&research_dir),
+        &guide,
+        Some(agents.clone()),
+    );
+    let description = format!(
+        "model: {name} · {} · chat connection tested on first request",
+        guide.method()
+    );
+    let router = routes(App {
+        #[cfg(feature = "saved-cars")]
+        cars,
+        model_guides,
+        agents,
+        guide,
+        model: name,
+        mode,
+    });
+    serve_ui(buyer.merge(router), &description).await
+}
+
+async fn serve_ui(router: Router, description: &str) -> Result<()> {
     let port: u16 = setting("DEMO_PORT")
         .unwrap_or_else(|| "8765".into())
         .parse()
@@ -388,24 +418,7 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
         .await
         .context("Cannot bind demo port")?;
-    println!(
-        "Open http://{} · model: {} · {} · chat connection tested on first request",
-        listener.local_addr()?,
-        name,
-        guide.method()
-    );
-    axum::serve(
-        listener,
-        routes(App {
-            model_guides,
-            #[cfg(feature = "saved-cars")]
-            cars,
-            agents,
-            guide,
-            model: name,
-            mode,
-        }),
-    )
-    .await?;
+    println!("Open http://{} · {}", listener.local_addr()?, description);
+    axum::serve(listener, router).await?;
     Ok(())
 }

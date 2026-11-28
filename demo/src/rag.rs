@@ -22,6 +22,19 @@ pub struct ExampleQuestion {
     pub de: String,
 }
 impl Passage {
+    pub fn from_research(id: String, title: String, text: String, source: String) -> Self {
+        Self {
+            id,
+            title,
+            en: text,
+            de: String::new(),
+            example: ExampleQuestion {
+                en: String::new(),
+                de: String::new(),
+            },
+            citation: Some(source),
+        }
+    }
     pub fn source(&self) -> String {
         self.citation
             .clone()
@@ -149,6 +162,9 @@ impl Guide {
     }
     pub fn embedding_model(&self) -> Option<&str> {
         self.semantic.as_ref().map(|(e, _)| e.name.as_str())
+    }
+    pub fn research_index(&self, passages: Vec<Passage>) -> Self {
+        Self::index(passages, self.semantic.as_ref().map(|(e, _)| e.clone()))
     }
     pub fn dimensions(&self) -> Option<usize> {
         self.semantic.as_ref()?.1.get()?.first().map(Vec::len)

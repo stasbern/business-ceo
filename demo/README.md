@@ -1,4 +1,24 @@
-# Run a live model against a listing
+# Test the buyer UI
+
+Run the VS Code task **Run buyer review**, open **http://127.0.0.1:8765/** and press **Review the example Golf**. You do not need to enter comparable cars, workshop quotes, a budget, or model settings to try the sample.
+
+### A two-minute user test
+
+1. Read the first card: the **illustrative** 2016 Golf asks **€9,500**. In the **supplied Austrian guide**, the middle asking price for 19 cars first registered in 2015–2016 with at least 150,000 km is **€9,000**. The €500 difference is not a recommended discount. Open **Where did that comparison come from?** to see the middle half (€6,900–€11,000), date, and exact table row.
+2. Copy the German seller message, or choose **Start viewing checks**. Mark a coolant concern and finish the other checks. The next step is to verify the issue before making an offer, not to assume a diagnosis or automatically deduct a foreign workshop figure. **Download viewing note** keeps the result, answers and citations; the quick review itself is not a saved car file.
+3. Use **Review another listing → Use my own listing instead** and paste an advert. Try changing the example price to €12,000: the gap becomes €3,000. Try 80,000 km: the corresponding group has only three cars and should not produce a price judgment. A Mk8 must not inherit Mk7 guidance. Listing URLs alone are not fetched.
+
+### Put the research on the right machine
+
+Mirror **Buying_Guide_VW_Golf_Mk7_20122020_Austria.md** and **oem-part-lookup-playbook.md** into **docs/research on the machine running the Rust workbench**, under their original names. If Inkling/Nomic run on another host, they do not need a copy: Rust sends the selected passages to the configured endpoints. Use `BUYER_RESEARCH_DIR` for a different local directory. Restart after updating files. These operator-supplied documents are read at runtime, not compiled into the binary. Missing documents or changed/unrecognized table layouts yield unavailable evidence, never synthetic prices.
+
+The quick review reads the guide’s **year × mileage** market table, not a raw CSV or a live marketplace. It extracts the asking price, mileage and **first registration** from explicit text; a build year alone does not select a price group. It covers the named Mk7, not other generations, Sportsvan or Cabrio. Guide labels are the author’s research assessments, not independently verified diagnoses. The OEM playbook supplies lookup **procedure**, not a confirmed part or diagram; the buyer page does not execute commands in either document.
+
+With Inkling configured, ambiguous pasted text can be submitted for quoted extraction. The basic price comparison does not wait for inference on clear inputs. A matched car gets a background research tip: Nomic ranks applicable guide passages (if configured), Inkling selects a quote, and Rust checks it against the returned source. The parts follow-up uses a separate playbook index. With neither service configured, the page still works and labels passages as local research excerpts. A failed configured provider is reported without replacing it with a fake AI result.
+
+## Advanced tools (optional)
+
+The previous multi-panel interface is now **Advanced tools** at **/workbench**. The sections below refer to that page unless stated otherwise. Saved-car workflows, the model connectivity check and manual worksheet remain available there; none is a prerequisite for the buyer test.
 
 The workbench separates model-backed listing extraction, general advice, and fictional price examples. Choose the section that matches your question:
 
@@ -17,7 +37,7 @@ No marketplace accounts or cloud API keys are required for local inference. See 
 1. Start your local Inkling 2 Mini server in **OpenAI-compatible Chat Completions** mode. Find its base URL (usually ending in `/v1`) and its exact served model ID. For example, on PowerShell, `(Invoke-RestMethod 'http://127.0.0.1:8080/v1/models').data.id` lists IDs for a server at that address without authentication. Use your server's actual address and local credentials if required. The model's display name is not necessarily its API ID.
 2. From the **repository root**, if you do not already have a private configuration, run `Copy-Item demo/local.env.template .env` (Linux/macOS: `cp -n demo/local.env.template .env`). Set `LLM_BASE_URL` and `BASE_MODEL` in that private copy. Leave `LLM_API_KEY` blank for an unauthenticated local server; never commit a key. The [template](local.env.template) uses `LLM_DIALECT=llamacpp` and `EXTRACTION_MODE=json`. For another OpenAI-compatible host, try `LLM_DIALECT=openai`. Do **not** set `EMBEDDING_MODEL` merely because you have a chat model.
 3. Use Rust **1.97.1 or later**, Cargo, a C/C++ toolchain and CMake (Windows: Visual Studio C++ Build Tools and Windows SDK). A fresh machine needs registry access for the first Cargo build, or a pre-populated Cargo cache. Run `cargo run --locked --manifest-path demo/Cargo.toml` from the root, or choose **Tasks: Run Task → Run local AI workbench** in VS Code. No svarog checkout or database installation is required.
-4. Open **http://127.0.0.1:8765** on the same machine. The header shows the *configured* model and retrieval mode. It is not a successful connection test. The browser only contacts this loopback web app; the Rust process contacts your configured model endpoints. Stop the process with Ctrl+C.
+4. Open **http://127.0.0.1:8765** on the same machine for the buyer UI, or **/workbench** for advanced tools. The advanced header shows the *configured* model and retrieval mode, not a successful connection test. Stop the process with Ctrl+C.
 
 **First useful experiment:** change the fictional listing's price, remove the mileage, and click **Extract with AI**. Expect the new price quote, unknown mileage, and “Wie hoch ist der aktuelle Kilometerstand?” in the draft. Put the mileage back and extract again: if the model quotes it, the mileage question disappears. Compare this with opening **Service records · Servicebelege** on the checklist: that note stays the same regardless of your listing. A matching quote proves the words appear, not that the seller is truthful or the extracted field is correct.
 

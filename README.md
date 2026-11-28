@@ -1,5 +1,7 @@
 # Car Buying Agent · Austria
 
+**Start here: [try the buyer UI](demo/README.md#a-two-minute-user-test).** Run **Run buyer review**, open **http://127.0.0.1:8765/** and select **Review the example Golf**. Get the price in context, a message for the seller and up to three checks. No worksheet to fill in. The old workbench is behind **Advanced tools**.
+
 **Track the work:** the [checkpoint roadmap](ROADMAP.md) lists what's verified, what's next, and a buyer-facing test for each milestone.
 
 **Checkpoint 07 — [negotiation worksheet](demo/README.md#try-the-negotiation-worksheet):** use saved observations, dated asks and repair estimates to calculate and explain an offer range or a walk-away decision. Budgets stay separate from the comparable-car median. [Check Inkling + Nomic](demo/README.md#verify-the-live-model), then ask for a cited answer from the guide saved for a particular car; neither model calculates prices.
@@ -47,4 +49,4 @@ The [screening function](src/lib.rs) expects one price per distinct peer, exclud
 
 ## Next checkpoint
 
-**08: from decision to a reviewed, unsigned purchase draft.** Verify template permissions and preserve the distinction between confirmed defects and uncertain observations. See the [roadmap](ROADMAP.md); live marketplaces remain disabled.
+Continue the buyer-first flow based on the [two-minute walkthrough](demo/README.md#a-two-minute-user-test). The unsigned contract milestone remains gated on a permitted template and explicit review; live marketplaces remain disabled.

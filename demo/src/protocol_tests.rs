@@ -47,6 +47,20 @@ async fn mock_chat(
             json!({"id":"service-records","quote":"Ask the seller to show the service invoices available for this car."}).to_string()
         } else if text.contains("MODEL_GUIDE_OIL") {
             json!({"id":"model-oil","quote":"Let a mechanic establish the cause."}).to_string()
+        } else if text.contains("What should I check with the engine cold")
+            || text.contains("What vehicle information do I need")
+        {
+            let raw = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["role"] == "user")
+                .unwrap()["content"]
+                .as_str()
+                .unwrap();
+            let payload: Value = serde_json::from_str(raw).unwrap();
+            let p = &payload["passages"][0];
+            json!({"id":p["id"],"quote":p["text"]}).to_string()
         } else {
             format!("<think>test</think>\n```json\n{fields}\n```")
         };
@@ -94,6 +108,9 @@ struct Harness {
 }
 impl Harness {
     async fn start(mode: &str, hybrid: bool) -> Self {
+        Self::with_research(mode, hybrid, None).await
+    }
+    async fn with_research(mode: &str, hybrid: bool, dir: Option<&std::path::Path>) -> Self {
         let log = Log::default();
         let provider_url = serve(
             Router::new()
@@ -119,7 +136,9 @@ impl Harness {
             .unwrap()
         });
         let guide = Guide::new(enc).await.unwrap();
-        let base = serve(routes(App {
+        let agents = Arc::new(agents);
+        let buyer = dir.map(|d| buyer::routes(d, &guide, Some(agents.clone())));
+        let router = routes(App {
             model_guides: Arc::new(model_guides::Catalog::load(None).unwrap()),
             #[cfg(feature = "saved-cars")]
             cars: None,
@@ -127,7 +146,12 @@ impl Harness {
             guide,
             model: "test-chat".into(),
             mode: mode.into(),
-        }))
+        });
+        let base = serve(if let Some(b) = buyer {
+            router.merge(b)
+        } else {
+            router
+        })
         .await;
         Self {
             base,
@@ -148,6 +172,40 @@ impl Harness {
         assert_eq!(r.status(), 200);
         r.json().await.unwrap()
     }
+}
+
+#[tokio::test]
+async fn buyer_reads_mirrored_tables_and_sends_only_scoped_passages_to_providers() {
+    let dir = tempfile::tempdir().unwrap();
+    buyer::tests::mirror(dir.path());
+    let h = Harness::with_research("json", true, Some(dir.path())).await;
+    let review = h.ok("/api/buyer/review", json!({"kind":"sample"})).await;
+    assert_eq!(review["difference_cents"], 75000);
+    assert!(h.log.lock().unwrap().is_empty());
+    for (focus, doc) in [("cooling", "golf"), ("parts", "parts")] {
+        let tip = h.ok("/api/buyer/tip", json!({"focus":focus})).await;
+        assert_eq!(tip["method"], "Model-selected research quote");
+        assert!(
+            tip["source"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("/research/{doc}/"))
+        );
+        assert!(!tip["quote"].as_str().unwrap().is_empty());
+        let log = h.log.lock().unwrap();
+        let prompt = log.last().unwrap()["messages"].to_string();
+        assert!(!prompt.contains("Rejected claim") && !prompt.contains("9.500 EUR"));
+        if focus == "parts" {
+            assert!(!prompt.contains("coolant"));
+        } else {
+            assert!(!prompt.contains("part number"));
+        }
+    }
+    assert_eq!(
+        h.log.lock().unwrap().len(),
+        6,
+        "document, query, chat per scoped index"
+    );
 }
 
 #[tokio::test]
