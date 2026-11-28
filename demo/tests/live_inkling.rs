@@ -113,3 +113,38 @@ async fn live_extraction_and_rag() -> Result<()> {
     println!("Live extraction: {euros} EUR; absent mileage unknown. Live guide: {quote}");
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires the running workbench configured for both a chat and an embedding server"]
+async fn live_inkling_and_nomic_pair() -> Result<()> {
+    let port: u16 = std::env::var("DEMO_TEST_PORT")
+        .unwrap_or_else(|_| "8765".into())
+        .parse()?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(375))
+        .build()?;
+    let r: Value = client
+        .post(format!("http://127.0.0.1:{port}/api/models/check"))
+        .json(&json!({}))
+        .send()
+        .await
+        .context("Start the configured workbench first")?
+        .json()
+        .await?;
+    ensure!(
+        r["ok"] == true && r["dimensions"].as_u64().unwrap_or(0) > 0,
+        "Pair probe did not pass: {}",
+        r.get("reason")
+            .or_else(|| r.get("error"))
+            .unwrap_or(&Value::Null)
+    );
+    ensure!(
+        r["answer"]["source"] == "/sources/service-records",
+        "Missing verified citation"
+    );
+    println!(
+        "Verified chat {}, embeddings {} ({} dimensions), quote: {}",
+        r["model"], r["embedding_model"], r["dimensions"], r["answer"]["quote"]
+    );
+    Ok(())
+}

@@ -249,7 +249,7 @@ impl Agents {
             {
                 return Ok(Answer {
                     quote: Some(q.to_string()),
-                    source: Some(format!("/sources/{}", p.id)),
+                    source: Some(p.source()),
                     label: "sourced",
                     reason: None,
                 });

@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use rig::{DynModel, operation::Embedding, providers::openai::OpenAI};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use tokio::time::timeout;
 
 #[derive(Deserialize)]
@@ -13,6 +13,8 @@ pub struct Passage {
     pub en: String,
     pub de: String,
     pub example: ExampleQuestion,
+    #[serde(skip)]
+    citation: Option<String>,
 }
 #[derive(Deserialize, Serialize)]
 pub struct ExampleQuestion {
@@ -20,12 +22,18 @@ pub struct ExampleQuestion {
     pub de: String,
 }
 impl Passage {
+    pub fn source(&self) -> String {
+        self.citation
+            .clone()
+            .unwrap_or_else(|| format!("/sources/{}", self.id))
+    }
     pub fn text(&self, lang: &str) -> &str {
         if lang == "de" { &self.de } else { &self.en }
     }
 }
 
 pub struct Encoder {
+    name: String,
     model: DynModel<Embedding>,
     query: String,
     document: String,
@@ -37,6 +45,7 @@ impl Encoder {
             "Both embedding templates must contain {{text}}"
         );
         Ok(Self {
+            name: name.into(),
             model: provider.embedding(name, None).into(),
             query,
             document,
@@ -62,10 +71,12 @@ fn norm(v: &[f64]) -> f64 {
     v.iter().map(|x| x * x).sum::<f64>().sqrt()
 }
 
+type DocumentVectors = tokio::sync::OnceCell<Vec<Vec<f64>>>;
+
 pub struct Guide {
     pub docs: Vec<Passage>,
     words: Vec<Vec<String>>,
-    semantic: Option<(Encoder, tokio::sync::OnceCell<Vec<Vec<f64>>>)>,
+    semantic: Option<(Arc<Encoder>, DocumentVectors)>,
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -119,6 +130,9 @@ impl Guide {
                     && !p.de.trim().is_empty()),
             "Invalid demo corpus"
         );
+        Ok(Self::index(docs, encoder.map(Arc::new)))
+    }
+    fn index(docs: Vec<Passage>, encoder: Option<Arc<Encoder>>) -> Self {
         let texts: Vec<_> = docs.iter().map(|p| format!("{}\n{}", p.en, p.de)).collect();
         let words = docs
             .iter()
@@ -127,11 +141,41 @@ impl Guide {
             .collect();
         // A restart just to reopen an inspection must not require a live model.
         let semantic = encoder.map(|e| (e, tokio::sync::OnceCell::new()));
-        Ok(Self {
+        Self {
             docs,
             words,
             semantic,
-        })
+        }
+    }
+    pub fn embedding_model(&self) -> Option<&str> {
+        self.semantic.as_ref().map(|(e, _)| e.name.as_str())
+    }
+    pub fn dimensions(&self) -> Option<usize> {
+        self.semantic.as_ref()?.1.get()?.first().map(Vec::len)
+    }
+    #[cfg(feature = "saved-cars")]
+    pub fn scoped(&self, coverage: &crate::model_guides::Coverage) -> Option<Self> {
+        let crate::model_guides::Coverage::Sourced { checks, source, .. } = coverage else {
+            return None;
+        };
+        let docs = checks
+            .iter()
+            .map(|c| Passage {
+                id: c.id.clone(),
+                title: c.part.clone(),
+                en: c.prompt.clone(),
+                de: c.prompt_de.clone(),
+                example: ExampleQuestion {
+                    en: String::new(),
+                    de: String::new(),
+                },
+                citation: Some(format!("{}#page={}", source.url, c.page)),
+            })
+            .collect();
+        Some(Self::index(
+            docs,
+            self.semantic.as_ref().map(|(e, _)| e.clone()),
+        ))
     }
     pub fn method(&self) -> &'static str {
         if self.semantic.is_some() {

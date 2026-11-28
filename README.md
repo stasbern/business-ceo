@@ -2,6 +2,8 @@
 
 **Track the work:** the [checkpoint roadmap](ROADMAP.md) lists what's verified, what's next, and a buyer-facing test for each milestone.
 
+**Checkpoint 07 — [negotiation worksheet](demo/README.md#try-the-negotiation-worksheet):** use saved observations, dated asks and repair estimates to calculate and explain an offer range or a walk-away decision. Budgets stay separate from the comparable-car median. [Check Inkling + Nomic](demo/README.md#verify-the-live-model), then ask for a cited answer from the guide saved for a particular car; neither model calculates prices.
+
 **Checkpoint 06 — [try a complete viewing](demo/README.md#try-a-complete-viewing):** get model-specific checks, save the reviewed preview without a second model call, take the checklist to a viewing, and download a mechanic handoff. Use the fictional Golf to test the entire saved inspection without an available model. Real guide evidence and fictional prices remain separately labeled.
 
 **Checkpoint 05 — [worth a visit?](demo/README.md#try-the-frozen-visit-verdicts):** choose a fictional listing in the workbench to see its daily-mode verdict, reason and dated comparable asking prices. Thin samples produce no price position. No AI or marketplace request is made by this panel.
@@ -45,4 +47,4 @@ The [screening function](src/lib.rs) expects one price per distinct peer, exclud
 
 ## Next checkpoint
 
-**07: from inspection answers to a negotiation worksheet.** Bundle sourced repair ranges, finding classes, budget and explainable price bands. Missing cost evidence stays unknown. See the [roadmap](ROADMAP.md); live marketplaces remain disabled.
+**08: from decision to a reviewed, unsigned purchase draft.** Verify template permissions and preserve the distinction between confirmed defects and uncertain observations. See the [roadmap](ROADMAP.md); live marketplaces remain disabled.

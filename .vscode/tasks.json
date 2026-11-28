@@ -51,6 +51,14 @@
 			"problemMatcher": []
 		},
 		{
+			"label": "Verify live Inkling + Nomic",
+			"type": "process",
+			"command": "cargo",
+			"args": ["test", "--locked", "--manifest-path", "demo/Cargo.toml", "--test", "live_inkling", "live_inkling_and_nomic_pair", "--", "--ignored", "--nocapture"],
+			"group": "test",
+			"problemMatcher": []
+		},
+		{
 			"label": "Format AI workbench",
 			"type": "process",
 			"command": "cargo",

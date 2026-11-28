@@ -43,6 +43,10 @@ async fn mock_chat(
             json!({"id":"service-records","quote":"Invented answer."}).to_string()
         } else if text.contains("Servicebelege?") {
             json!({"id":"service-records","quote":"Bitte den Verkäufer um die vorhandenen Servicebelege für dieses Auto."}).to_string()
+        } else if text.contains("Which service invoices should I ask") {
+            json!({"id":"service-records","quote":"Ask the seller to show the service invoices available for this car."}).to_string()
+        } else if text.contains("MODEL_GUIDE_OIL") {
+            json!({"id":"model-oil","quote":"Let a mechanic establish the cause."}).to_string()
         } else {
             format!("<think>test</think>\n```json\n{fields}\n```")
         };
@@ -61,7 +65,13 @@ async fn mock_embeddings(State(log): State<Log>, Json(body): Json<Value>) -> Jso
         .map(|(i, text)| {
             let relevant = text.as_str().unwrap().contains("Service records")
                 || text.as_str().unwrap().contains("xyzzy");
-            let embedding = if relevant { [1.0, 0.0] } else { [0.0, 1.0] };
+            let embedding = if text.as_str().unwrap().contains("BROKEN_DIMS") {
+                vec![1.0]
+            } else if relevant {
+                vec![1.0, 0.0]
+            } else {
+                vec![0.0, 1.0]
+            };
             json!({"object":"embedding","index":i,"embedding":embedding})
         })
         .collect();
@@ -103,8 +113,8 @@ impl Harness {
             Encoder::new(
                 &provider,
                 "test-embedding",
-                "query: {text}".into(),
-                "{title}: {text}".into(),
+                "search_query: {text}".into(),
+                "search_document: {title}: {text}".into(),
             )
             .unwrap()
         });
@@ -296,7 +306,56 @@ async fn hybrid_mode_uses_real_embedding_http_for_documents_then_query() {
     let reqs = h.log.lock().unwrap();
     assert_eq!(reqs.len(), 3);
     assert_eq!(reqs[0]["input"].as_array().unwrap().len(), 3);
-    assert_eq!(reqs[1]["input"], json!(["query: xyzzy"]));
+    assert_eq!(reqs[1]["input"], json!(["search_query: xyzzy"]));
+    assert!(
+        reqs[0]["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v.as_str().unwrap().starts_with("search_document: "))
+    );
+}
+
+#[tokio::test]
+async fn configured_embedding_failure_never_falls_back_to_chat_or_keyword_only() {
+    let h = Harness::start("json", true).await;
+    let resp = h
+        .post(
+            "/api/ask",
+            json!({"language":"en","question":"service invoices BROKEN_DIMS"}),
+        )
+        .await;
+    assert_eq!(resp.status(), 502);
+    assert!(
+        resp.json::<Value>().await.unwrap()["error"]
+            .as_str()
+            .unwrap()
+            .contains("Embedding")
+    );
+    let calls = h.log.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|c| c["model"] == "test-embedding"));
+}
+
+#[tokio::test]
+async fn operator_test_requires_embeddings_and_a_verified_chat_answer() {
+    let h = Harness::start("json", false).await;
+    let r = h.ok("/api/models/check", json!({})).await;
+    assert_eq!(r["ok"], false);
+    assert!(h.log.lock().unwrap().is_empty());
+    let h = Harness::start("json", true).await;
+    for _ in 0..2 {
+        let r = h.ok("/api/models/check", json!({})).await;
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["dimensions"], 2);
+        assert_eq!(r["embedding_model"], "test-embedding");
+        assert_eq!(r["answer"]["source"], "/sources/service-records");
+    }
+    assert_eq!(
+        h.log.lock().unwrap().len(),
+        5,
+        "one document batch; two queries and two chat calls"
+    );
 }
 
 #[tokio::test]

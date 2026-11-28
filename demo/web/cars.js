@@ -52,6 +52,13 @@ configuration.then(async config => {
       for (const a of c.answers) history.append(node('p', `${label(a.card)}: ${label(a.answer)}`));
       panel.append(history);
     }
+    panel.append(negotiation(view,action,act));
+    if(c.model_checks?.label==='sourced'){
+      const ask=disclosure('Ask AI about this car’s guide'),form=node('form',''),labelQ=node('label','Question about the reviewed checks '),q=node('textarea',''),lang=node('select',''),labelL=node('label','Answer language '),out=node('p','');
+      q.required=true;q.maxLength=1000;q.placeholder='What should I ask about oil loss?';labelQ.append(q);lang.add(new Option('English','en'));lang.add(new Option('Deutsch','de'));labelL.append(lang);out.setAttribute('role','status');
+      const send=node('button','Find a cited model-guide answer');send.type='submit';form.append(labelQ,labelL,send,out);ask.append(node('small','Searches only the guide saved for this car. Does not send your budget, estimates or observations and never changes the inspection.'),form);panel.append(ask);
+      form.onsubmit=async e=>{e.preventDefault();send.disabled=true;out.textContent='Searching this guide…';try{const r=await request(api(c.id)+'/ask-guide',{question:q.value,language:lang.value}),a=r.answer;out.textContent=a.quote||a.reason;if(a.source)out.append(' ',sourceLink('Reviewed check · publisher page',a.source));}catch(err){out.textContent=err.message;}finally{send.disabled=false;}};
+    }
     const link=node('a','Checklist source · project demo'); link.href=view.source; link.target='_blank'; link.rel='noopener'; panel.append(link, node('br',''));
     const pack=node('a','Download mechanic handoff (.txt)'); pack.href=view.export_url; pack.download=''; panel.append(pack,node('br',''));
     panel.append(button('Delete saved car',async()=>{

@@ -1,4 +1,5 @@
 //! Saved inspections. A read, transition or export never invokes Rig or a marketplace.
+mod worksheet;
 use super::{Failure, Shared, agent_failure, failure};
 use crate::ai::Fact;
 use crate::model_guides::{Coverage, fixture_facts};
@@ -94,6 +95,8 @@ struct Car {
     stage: Stage,
     answers: Vec<Observation>,
     revision: i64,
+    #[serde(default)]
+    finances: worksheet::Evidence,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_checks: Option<Coverage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -172,7 +175,7 @@ impl Car {
         if self.price_stale() {
             lines.push("Listing/price possibly out of date (older than 30 days).".into());
         }
-        lines.push("Asking prices, not sale prices. Repair cost and price bands: unknown. No media attached.".into());
+        lines.push("Asking prices, not sale prices. No media attached.".into());
         if self.needs_lift() {
             lines.push(format!("\n{LIFT_CHECK}\n{OAMTC}"))
         }
@@ -216,13 +219,48 @@ impl Car {
                 "Model guide: unknown — legacy inspection; original card order preserved.".into(),
             ),
         }
+        lines.push(worksheet::handoff(self));
         lines.join("\n") + "\n"
     }
     fn view(&self) -> Value {
-        json!({"car":self,"next_card":self.current(),"total_cards":self.total(),"source":"/inspection-guide","price_date":self.price_date().map(|d|d.to_string()),"price_stale":self.price_stale(),"professional_check":self.needs_lift().then(||json!({"text":LIFT_CHECK,"source":OAMTC})),"export_url":format!("/api/cars/{}/handoff",self.id)})
+        json!({"car":self,"worksheet":worksheet::calculate(self),"next_card":self.current(),"total_cards":self.total(),"source":"/inspection-guide","price_date":self.price_date().map(|d|d.to_string()),"price_stale":self.price_stale(),"professional_check":self.needs_lift().then(||json!({"text":LIFT_CHECK,"source":OAMTC})),"export_url":format!("/api/cars/{}/handoff",self.id)})
     }
     fn advance(&mut self, action: Action) -> Result<(), Failure> {
         match (self.stage, action) {
+            (_, Action::Budget { settings }) => {
+                self.finances.settings(settings).map_err(invalid)?
+            }
+            (_, Action::AddPeer { peer }) if self.example_id.is_none() => {
+                self.finances.peer(peer).map_err(invalid)?
+            }
+            (_, Action::RemovePeer { peer_id }) if self.example_id.is_none() => {
+                let i = self
+                    .finances
+                    .peers
+                    .iter()
+                    .position(|p| p.id == peer_id)
+                    .ok_or_else(|| invalid("Unknown peer ID."))?;
+                self.finances.peers.remove(i);
+            }
+            (_, Action::Estimate { card, estimate }) => {
+                if !self.model_cards().iter().any(|c| c.id == card)
+                    || !self
+                        .answers
+                        .iter()
+                        .any(|a| a.card == card && a.answer != Answer::LooksFine)
+                {
+                    return Err(invalid(
+                        "Record a model-card problem or uncertain observation before attaching its estimate.",
+                    ));
+                }
+                self.finances.estimate(card, estimate).map_err(invalid)?;
+            }
+            (_, Action::RemoveEstimate { card }) => {
+                self.finances
+                    .estimates
+                    .remove(&card)
+                    .ok_or_else(|| invalid("No estimate for this card."))?;
+            }
             (Stage::VisitDecision, Action::Visit) => self.stage = Stage::Inspecting,
             (Stage::VisitDecision, Action::Drop) => self.stage = Stage::Dropped,
             (Stage::Inspecting, Action::Answer { card, answer }) => {
@@ -307,6 +345,8 @@ pub struct Store {
     owner: String,
     writes: Mutex<()>,
     previews: Mutex<VecDeque<Pending>>,
+    // At most one guide snapshot's index, containing only reviewed guide text.
+    scoped_guide: Mutex<Option<(String, Arc<crate::rag::Guide>)>>,
 }
 struct Pending {
     id: String,
@@ -341,6 +381,7 @@ impl Store {
             owner,
             writes: Mutex::new(()),
             previews: Mutex::new(VecDeque::new()),
+            scoped_guide: Mutex::new(None),
         })
     }
     fn key(&self, id: &str) -> String {
@@ -387,6 +428,7 @@ impl Store {
     ) -> Result<Car> {
         let car = Car {
             schema: 2,
+            finances: worksheet::Evidence::from_example(example_id, &model_checks),
             model_checks: Some(model_checks),
             example_id: example_id.map(str::to_owned),
             id: Uuid::new_v4().to_string(),
@@ -481,6 +523,9 @@ fn conflict() -> Failure {
         "This action is stale or out of order. Reopen the car to see its current card.",
     )
 }
+fn invalid(message: &'static str) -> Failure {
+    failure(StatusCode::UNPROCESSABLE_ENTITY, message)
+}
 fn missing() -> Failure {
     failure(
         StatusCode::NOT_FOUND,
@@ -514,7 +559,26 @@ struct Change {
 enum Action {
     Visit,
     Drop,
-    Answer { card: String, answer: Answer },
+    Answer {
+        card: String,
+        answer: Answer,
+    },
+    Budget {
+        settings: worksheet::Settings,
+    },
+    AddPeer {
+        peer: worksheet::Peer,
+    },
+    RemovePeer {
+        peer_id: String,
+    },
+    Estimate {
+        card: String,
+        estimate: worksheet::Estimate,
+    },
+    RemoveEstimate {
+        card: String,
+    },
 }
 
 pub fn routes() -> Router<Arc<super::App>> {
@@ -529,6 +593,12 @@ pub fn routes() -> Router<Arc<super::App>> {
             axum::routing::post(create_example),
         )
         .route("/api/cars/{id}/handoff", get(export))
+        .route("/api/cars/{id}/ask-guide", axum::routing::post(ask_guide))
+        .route(
+            "/worksheet-fixtures/golf-wien",
+            get(worksheet::demo_cost_source),
+        )
+        .route("/api/cars/{id}/cost/{card}", get(cost_source))
         .route("/api/cars/{id}", get(open).post(change).delete(remove))
         .route(
             "/inspection-guide",
@@ -621,11 +691,64 @@ async fn export(State(app): Shared, Path(id): Path<String>) -> Result<impl IntoR
         car.handoff(),
     ))
 }
+async fn cost_source(
+    State(app): Shared,
+    Path((id, card)): Path<(String, String)>,
+) -> Result<String, Failure> {
+    let c = store(&app)?
+        .load(&id)
+        .await
+        .map_err(storage_error)?
+        .ok_or_else(missing)?;
+    let e = c.finances.estimates.get(&card).ok_or_else(missing)?;
+    Ok(format!(
+        "Recorded cost evidence (not independently verified)\n{}\n{}",
+        card,
+        worksheet::describe_estimate(e)
+    ))
+}
 async fn list(State(app): Shared) -> Result<Json<Value>, Failure> {
     let cars = store(&app)?.list().await.map_err(storage_error)?;
     Ok(Json(
         json!({"cars":cars.iter().map(|c|json!({"id":c.id,"make":c.facts.get("make"),"mode":c.mode,"stage":c.stage,"answered":c.answers.len(),"fictional":c.example_id.is_some()})).collect::<Vec<_>>()}),
     ))
+}
+async fn ask_guide(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Json(q): Json<super::Question>,
+) -> Result<Json<Value>, Failure> {
+    let db = store(&app)?;
+    let c = db
+        .load(&id)
+        .await
+        .map_err(storage_error)?
+        .ok_or_else(missing)?;
+    if q.question.trim().is_empty()
+        || q.question.chars().count() > 1000
+        || !matches!(q.language.as_str(), "en" | "de")
+    {
+        return Err(invalid("Enter a question and choose en or de."));
+    }
+    let Some(coverage @ Coverage::Sourced { .. }) = &c.model_checks else {
+        return Ok(Json(
+            json!({"answer":crate::ai::Answer::unknown("This car has no saved model-guide coverage."),"chat_called":false,"retrieved":[]}),
+        ));
+    };
+    let key = serde_json::to_string(coverage).map_err(storage_error)?;
+    let index = {
+        let mut slot = db.scoped_guide.lock().await;
+        if let Some((old, g)) = slot.as_ref()
+            && old == &key
+        {
+            g.clone()
+        } else {
+            let g = Arc::new(app.guide.scoped(coverage).ok_or_else(missing)?);
+            *slot = Some((key, g.clone()));
+            g
+        }
+    };
+    super::answer_index(&app, &index, &q).await
 }
 async fn open(State(app): Shared, Path(id): Path<String>) -> Result<Json<Value>, Failure> {
     Ok(Json(

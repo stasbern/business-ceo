@@ -74,6 +74,9 @@ async fn listing(State(app): Shared, Json(input): Json<Listing>) -> Result<Json<
 }
 
 async fn ask(State(app): Shared, Json(input): Json<Question>) -> Result<Json<Value>, Failure> {
+    answer_index(&app, &app.guide, &input).await
+}
+async fn answer_index(app: &App, guide: &Guide, input: &Question) -> Result<Json<Value>, Failure> {
     if input.question.trim().is_empty()
         || input.question.chars().count() > 1000
         || !matches!(input.language.as_str(), "en" | "de")
@@ -83,7 +86,7 @@ async fn ask(State(app): Shared, Json(input): Json<Question>) -> Result<Json<Val
             "Enter a question (1–1000 characters) and choose en or de.",
         ));
     }
-    let hits = app.guide.search(&input.question).await.map_err(|_| {
+    let hits = guide.search(&input.question).await.map_err(|_| {
         failure(
             StatusCode::BAD_GATEWAY,
             "Embedding retrieval unavailable. Check the configured embedding service and model.",
@@ -100,9 +103,36 @@ async fn ask(State(app): Shared, Json(input): Json<Question>) -> Result<Json<Val
             )
         })?;
     Ok(Json(
-        json!({"answer":answer,"retrieval":app.guide.method(),"retrieved":hits.iter().map(|p| &p.id).collect::<Vec<_>>(),"chat_called":!hits.is_empty(),"model":app.model}),
+        json!({"answer":answer,"retrieval":guide.method(),"embedding_model":guide.embedding_model(),"dimensions":guide.dimensions(),"retrieved":hits.iter().map(|p| &p.id).collect::<Vec<_>>(),"chat_called":!hits.is_empty(),"model":app.model}),
     ))
 }
+
+// User-triggered test, not a startup probe. Only bundled public checklist text is sent.
+async fn model_check(State(app): Shared, Json(_): Json<Empty>) -> Result<Json<Value>, Failure> {
+    let Some(embedding) = app.guide.embedding_model() else {
+        return Ok(Json(
+            json!({"ok":false,"reason":"No embedding model configured. Set EMBEDDING_MODEL to its served ID and restart. Neither model was called."}),
+        ));
+    };
+    let Json(r) = answer_index(
+        &app,
+        &app.guide,
+        &Question {
+            question: "Which service invoices should I ask the seller to show?".into(),
+            language: "en".into(),
+        },
+    )
+    .await?;
+    let ok = r["chat_called"] == true
+        && r["answer"]["source"] == "/sources/service-records"
+        && r["dimensions"].as_u64().unwrap_or(0) > 0;
+    Ok(Json(
+        json!({"ok":ok,"reason":if ok{"Embedding search and a source-checked chat answer passed."}else{"Could not verify a service-records answer from both models."},"model":app.model,"embedding_model":embedding,"dimensions":r["dimensions"],"answer":r["answer"]}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
 
 async fn source(State(app): Shared, Path(id): Path<String>) -> Result<String, StatusCode> {
     let p = app
@@ -180,7 +210,7 @@ async fn status(State(app): Shared) -> Json<Value> {
     #[cfg(not(feature = "saved-cars"))]
     let saved = false;
     Json(
-        json!({"model":app.model,"extraction":app.mode,"retrieval":app.guide.method(),"passages":app.guide.docs.len(),"saved_cars":saved}),
+        json!({"model":app.model,"embedding_model":app.guide.embedding_model(),"extraction":app.mode,"retrieval":app.guide.method(),"passages":app.guide.docs.len(),"saved_cars":saved}),
     )
 }
 
@@ -194,6 +224,16 @@ fn routes(app: App) -> Router {
             get(|| async { Html(include_str!("../web/index.html")) }),
         )
         .route("/api/status", get(status))
+        .route("/api/models/check", post(model_check))
+        .route(
+            "/worksheet.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/worksheet.js"),
+                )
+            }),
+        )
         .route(
             "/workbench.js",
             get(|| async {

@@ -15,8 +15,13 @@ async function request(path, data) {
 }
 const configuration = request('/api/status');
 configuration.then(s => {
-  $('status').textContent = `Configured model: ${s.model} · ${s.extraction} · ${s.retrieval}. Not a connectivity test.`;
+  $('status').textContent = `Chat: ${s.model} · Embeddings: ${s.embedding_model || 'not configured'} · ${s.retrieval}. Configuration only.`;
 }).catch(e => { $('status').textContent = e.message; });
+$('model-test').onclick=async()=>{
+  const b=$('model-test'),out=$('model-result');b.disabled=true;out.textContent='Testing retrieval and a cited chat answer…';
+  try {const r=await request('/api/models/check',{});out.textContent=r.ok?`Passed: ${r.model} + ${r.embedding_model} (${r.dimensions} dimensions). ${r.answer.quote}`:r.reason;}
+  catch(e){out.textContent=e.message;}finally{b.disabled=false;}
+};
 
 function submit(formId, outputId, work) {
   const form = $(formId), out = $(outputId);
@@ -49,7 +54,7 @@ function modelChecks(coverage) {
     section.append(node('p', `Unknown — ${coverage?.reason || 'This inspection uses the original generic checklist.'}`));
     return section;
   }
-  section.append(node('strong', coverage.vehicle), node('small', 'A guide to this model, not a diagnosis of this car. Repair costs and reference media: unknown.'));
+  section.append(node('strong', coverage.vehicle), node('small', 'A guide to this model, not a diagnosis of this car. It does not supply repair prices.'));
   const list = node('ol', '');
   for (const card of coverage.checks) {
     const item = node('li', ''); item.append(node('strong', card.part), node('p', card.prompt));
