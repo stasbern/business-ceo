@@ -1,0 +1,16 @@
+// node --test demo/tests/purchase-draft.cjs (Node 22+). No PDF is bundled or written.
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs/promises');
+globalThis.PDFLib=require('../web/vendor/pdf-lib/pdf-lib.min.js');
+const {PDFDocument}=globalThis.PDFLib;
+const {draftLines,writeDraft,fillPrivateForm,dealer}=require('../web/draft.js');
+const facts={fields:{make:'VW',model:'Golf VII Variant',reg:'04/2016',km:'167000',price:'',vin:'',buyer:'',seller:'','buyer-address':'','seller-address':''},extras:{Motor:'2.0 TDI'},defects:[{what:'Dämpfer undicht',proof:'Beleg A'},{what:'Feder gebrochen',proof:'Beleg B'}],sample:false};
+const signatures=['unterschrift Verkäufer ','unterschrift Käufer','verkäufer seite2','käufer seite2'];
+async function syntheticBlank(){const pdf=await PDFDocument.create();pdf.addPage();pdf.addPage();const f=pdf.getForm();for(const n of ['Marke','Type','FIN','Erstzulassung','Kilometerstand','Preis','Käufer','Anschrift Käufer','Verkäufer','Anschrift Verkäufer','Anmerkungen','Anmerkungen 2','Anmerkungen 3',...signatures])f.createTextField(n).addToPage(pdf.getPages()[0]);f.createCheckBox('Unfallfrei').addToPage(pdf.getPages()[0]);return pdf;}
+async function checkPdf(bytes,price=''){const d=await PDFDocument.load(bytes,{parseSpeed:Infinity}),form=d.getForm();assert.equal(d.getPageCount(),3);const text=n=>form.getTextField(n).getText()||'';
+  for(const [k,v] of Object.entries({Marke:'VW',Type:'Golf VII Variant',Erstzulassung:'04/2016',Kilometerstand:'167000',Preis:price,'Anmerkungen 2':'1. Dämpfer undicht (Beleg A)','Anmerkungen 3':'2. Feder gebrochen (Beleg B)'}))assert.equal(text(k),v);
+  for(const n of signatures)assert.equal(text(n),'');assert.equal(form.getCheckBox('Unfallfrei').isChecked(),false);assert.match(d.getTitle(),/NICHT UNTERSCHRIEBEN/);
+}
+test('facts + two documented defects reach PDF fields and an annex; no implied consent, price or signatures',async()=>{await checkPdf(await writeDraft(await syntheticBlank(),facts));assert.match(draftLines(facts).join('\n'),/Motor: 2\.0 TDI/);});
+test('only an explicitly entered agreement becomes the PDF price',async()=>{const d=structuredClone(facts);d.fields.price='9100.50';await checkPdf(await writeDraft(await syntheticBlank(),d),'9100,50 EUR');});
+test('missing evidence, an unrecognized blank, and a dealer are not private-sale successes',async()=>{await assert.rejects(fillPrivateForm(new Uint8Array([37,80,68,70]),facts),/not the supported blank/);await assert.rejects(writeDraft(await syntheticBlank(),{...facts,defects:[{what:'Noise',proof:''}]}),/evidence/);assert.equal(dealer({posting:{fields:{seller_type:'Händler'}},listing:''}),true);assert.equal(dealer({listing:'Verkäufer: Händler'}),true);assert.equal(dealer({listing:'Privatverkauf'}),false);});
+test('actual publisher blank round trip (operator supplies their unmodified private copy)',{skip:!process.env.OEAMTC_BLANK_PDF},async()=>{await checkPdf(await fillPrivateForm(await fs.readFile(process.env.OEAMTC_BLANK_PDF),facts));});

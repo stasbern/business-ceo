@@ -1,4 +1,5 @@
 //! Buyer entry point: one listing in, one plain-language brief out. No database or live marketplace needed.
+mod posting;
 mod research;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -7,8 +8,9 @@ use super::{Failure, failure};
 use crate::{ai::Agents, rag::Guide};
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{DefaultBodyLimit, Path, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     middleware,
     response::Html,
     routing::{get, post},
@@ -51,12 +53,15 @@ impl Focus {
 struct Buyer {
     research: Research,
     agents: Option<Arc<Agents>>,
+    postings: posting::Importer,
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Input {
     Sample,
     Listing { text: String },
+    Link { url: String },
+    PastedPosting { url: String, text: String },
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,6 +73,9 @@ pub fn routes(dir: &FsPath, base: &Guide, agents: Option<Arc<Agents>>) -> Router
     let b = Arc::new(Buyer {
         research: Research::load(dir, base),
         agents,
+        postings: posting::Importer::new(
+            &crate::ai::setting("WILLHABEN_AUTHORIZED_IDS").unwrap_or_default(),
+        ),
     });
     Router::new()
         .route(
@@ -93,9 +101,31 @@ pub fn routes(dir: &FsPath, base: &Guide, agents: Option<Arc<Agents>>) -> Router
             }),
         )
         .route("/api/buyer/review", post(review))
+        .route(
+            "/draft.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../../web/draft.js"),
+                )
+            }),
+        )
+        .route(
+            "/vendor/pdf-lib.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../../web/vendor/pdf-lib/pdf-lib.min.js"),
+                )
+            }),
+        )
         .route("/api/buyer/tip", post(tip))
         .route("/research/{doc}/{section}", get(passage))
         .layer(DefaultBodyLimit::max(64 * 1024))
+        .route(
+            "/api/buyer/posting-copy",
+            post(posting_copy).layer(DefaultBodyLimit::max(posting::MAX_BYTES)),
+        )
         .layer(middleware::from_fn(super::local_only))
         .with_state(b)
 }
@@ -252,10 +282,51 @@ async fn review(
     State(b): State<Arc<Buyer>>,
     Json(input): Json<Input>,
 ) -> Result<Json<Value>, Failure> {
-    let (sample, text) = match input {
-        Input::Sample => (true, SAMPLE.into()),
-        Input::Listing { text } => (false, text),
+    let (sample, text, provenance) = match input {
+        Input::Sample => (true, SAMPLE.into(), Value::Null),
+        Input::Listing { text } => (false, text, Value::Null),
+        Input::Link { url } => {
+            let link = posting::Link::parse(&url)?;
+            let import = b.postings.fetch(&link).await?;
+            (false, import.fields.text(), json!(import))
+        }
+        Input::PastedPosting { url, text } => {
+            let link = posting::Link::parse(&url)?;
+            (
+                false,
+                text,
+                json!({"url":link.url.as_str(),"method":"buyer-pasted text · link not verified"}),
+            )
+        }
     };
+    build_review(&b, sample, text, provenance).await
+}
+
+async fn posting_copy(
+    State(b): State<Arc<Buyer>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, Failure> {
+    let link = posting::Link::parse(
+        headers
+            .get("x-posting-url")
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or(""),
+    )?;
+    let import = posting::Imported::new(
+        &link,
+        posting::parse(&body, &link.id)?,
+        "buyer-supplied HTML · not fetched",
+    );
+    build_review(&b, false, import.fields.text(), json!(import)).await
+}
+
+async fn build_review(
+    b: &Buyer,
+    sample: bool,
+    text: String,
+    provenance: Value,
+) -> Result<Json<Value>, Failure> {
     if text.trim().is_empty() || text.chars().count() > 8000 {
         return Err(failure(
             StatusCode::BAD_REQUEST,
@@ -267,7 +338,7 @@ async fn review(
     {
         return Err(failure(
             StatusCode::BAD_REQUEST,
-            "Please copy the text of the advert, not just its link. This review does not visit marketplaces.",
+            "Use the willhaben link input, or paste the vehicle details rather than just a URL.",
         ));
     }
     let mut i = identify(&text);
@@ -389,8 +460,25 @@ async fn review(
     } else {
         None
     };
+    let title = if i.mk7 {
+        "Volkswagen Golf Mk7".to_owned()
+    } else {
+        let fields = &provenance["fields"];
+        fields["vehicle"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| {
+                let s = [fields["make"].as_str(), fields["model"].as_str()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (!s.is_empty()).then_some(s)
+            })
+            .unwrap_or_else(|| "Your listing".into())
+    };
     Ok(Json(
-        json!({"sample":sample,"listing":text,"reader":reader,"facts":extracted,"title":if i.mk7{"Volkswagen Golf Mk7"}else{"Your listing"},"year":i.year,"km":i.km,"ask_cents":i.ask,"market":market,"difference_cents":diff,"price_note":price_note,"next":next,"checks":cards,"seller_message":format!("Guten Tag! {} Vielen Dank!",questions.join(" ")),"focus":if covered && b.research.indexes.contains_key(&i.focus){Some(i.focus)}else{None},"ai":b.agents.is_some(),"parts":b.research.indexes.contains_key(&Focus::Parts),"cooling_limit":cooling_limit}),
+        json!({"sample":sample,"posting":provenance,"listing":text,"reader":reader,"facts":extracted,"title":title,"year":i.year,"km":i.km,"ask_cents":i.ask,"market":market,"difference_cents":diff,"price_note":price_note,"next":next,"checks":cards,"seller_message":format!("Guten Tag! {} Vielen Dank!",questions.join(" ")),"focus":if covered && b.research.indexes.contains_key(&i.focus){Some(i.focus)}else{None},"ai":b.agents.is_some(),"parts":b.research.indexes.contains_key(&Focus::Parts),"cooling_limit":cooling_limit}),
     ))
 }
 

@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# Preserve upstream third-party notices, including their original whitespace.
+demo/web/vendor/pdf-lib/notices/** -whitespace

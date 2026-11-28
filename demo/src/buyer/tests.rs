@@ -14,6 +14,7 @@ async fn app(dir: &std::path::Path) -> Arc<Buyer> {
     Arc::new(Buyer {
         research: Research::load(dir, &Guide::new(None).await.unwrap()),
         agents: None,
+        postings: posting::Importer::new(""),
     })
 }
 #[test]
@@ -168,4 +169,59 @@ async fn changed_guide_date_and_rejected_cost_are_not_silently_trusted() {
     assert_eq!(v["market"]["date"], "2020-01-02");
     assert_eq!(v["market"]["stale"], true);
     assert!(v["cooling_limit"].is_null());
+}
+
+#[tokio::test]
+async fn blocked_link_paste_and_saved_copy_use_same_review_without_fixture_leakage() {
+    let d = tempfile::tempdir().unwrap();
+    mirror(d.path());
+    let b = app(d.path()).await;
+    let url = "https://www.willhaben.at/iad/gebrauchtwagen/d/auto/fixture-9000000000000001/";
+    let denied = review(State(b.clone()), Json(Input::Link { url: url.into() }))
+        .await
+        .unwrap_err();
+    assert_eq!(denied.0, StatusCode::FORBIDDEN);
+    assert!(denied.1.0["error"].as_str().unwrap().contains("Paste"));
+    let Json(p) = review(
+        State(b.clone()),
+        Json(Input::PastedPosting {
+            url: format!("{url}?tracking=1"),
+            text: SAMPLE.replace("9.500", "8.500"),
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(p["posting"]["url"], url);
+    assert_eq!(p["ask_cents"], 850000);
+    assert_eq!(p["sample"], false);
+    assert!(p["posting"]["fields"].is_null());
+    let mut h = HeaderMap::new();
+    h.insert("x-posting-url", url.parse().unwrap());
+    let html = include_str!("../../tests/fixtures/willhaben-synthetic.html").replace(
+        "\"verticalId\":3",
+        "\"verticalId\":3,\"publishedDate\":\"2019-01-01\"",
+    );
+    let Json(c) = posting_copy(State(b.clone()), h.clone(), Bytes::from(html.clone()))
+        .await
+        .unwrap();
+    assert_eq!(c["year"], 2016);
+    assert_eq!(c["km"], 167000);
+    assert_eq!(c["ask_cents"], 975000);
+    assert_eq!(c["difference_cents"], 100000);
+    assert_eq!(c["posting"]["possibly_stale"], true);
+    assert!(!c.to_string().contains("not-a-phone"));
+    let Json(c) = posting_copy(
+        State(b.clone()),
+        h.clone(),
+        Bytes::from(html.replace("€ 9.750", "299 EUR pro Monat")),
+    )
+    .await
+    .unwrap();
+    assert!(c["ask_cents"].is_null());
+    assert!(c["difference_cents"].is_null());
+    assert!(
+        posting_copy(State(b), h, Bytes::from("<p>unavailable</p>"))
+            .await
+            .is_err()
+    );
 }

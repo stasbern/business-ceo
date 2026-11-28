@@ -4,6 +4,8 @@
 
 **Track the work:** the [checkpoint roadmap](ROADMAP.md) lists what's verified, what's next, and a buyer-facing test for each milestone.
 
+**Checkpoint 09 — [one willhaben posting → unsigned purchase draft](demo/README.md#one-posting-to-an-unsigned-draft).** Paste a full car-posting link. A permitted single-page fetch fills the brief; otherwise use the linked text or saved-page fallback. No comparable search. Confirm defects at the viewing and fill your own blank ÖAMTC PDF locally. An asking price is not an agreed price.
+
 **Checkpoint 07 — [negotiation worksheet](demo/README.md#try-the-negotiation-worksheet):** use saved observations, dated asks and repair estimates to calculate and explain an offer range or a walk-away decision. Budgets stay separate from the comparable-car median. [Check Inkling + Nomic](demo/README.md#verify-the-live-model), then ask for a cited answer from the guide saved for a particular car; neither model calculates prices.
 
 **Checkpoint 06 — [try a complete viewing](demo/README.md#try-a-complete-viewing):** get model-specific checks, save the reviewed preview without a second model call, take the checklist to a viewing, and download a mechanic handoff. Use the fictional Golf to test the entire saved inspection without an available model. Real guide evidence and fictional prices remain separately labeled.
@@ -49,4 +51,4 @@ The [screening function](src/lib.rs) expects one price per distinct peer, exclud
 
 ## Next checkpoint
 
-Continue the buyer-first flow based on the [two-minute walkthrough](demo/README.md#a-two-minute-user-test). The unsigned contract milestone remains gated on a permitted template and explicit review; live marketplaces remain disabled.
+Next: ingest the owner's forthcoming comparison data and show the matched rows, dates and exclusions. No new marketplace collection is planned. See the [roadmap](ROADMAP.md).

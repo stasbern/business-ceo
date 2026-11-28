@@ -70,6 +70,16 @@
 			"problemMatcher": []
 		},
 		{
+			"label": "Test unsigned purchase draft",
+			"detail": "Node 22+. Three offline checks; set OEAMTC_BLANK_PDF to also test your own supported private-sale blank.",
+			"type": "process",
+			"command": "node",
+			"args": ["--test", "demo/tests/purchase-draft.cjs"],
+			"options": { "cwd": "${workspaceFolder}" },
+			"group": "test",
+			"problemMatcher": []
+		},
+		{
 			"label": "Format AI workbench",
 			"type": "process",
 			"command": "cargo",

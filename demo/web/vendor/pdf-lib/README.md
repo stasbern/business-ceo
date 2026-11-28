@@ -1,0 +1,3 @@
+# Offline browser PDF library
+
+Unmodified `dist/pdf-lib.min.js` from the [pdf-lib 1.17.1 npm distribution](https://registry.npmjs.org/pdf-lib/1.17.1), verified against the package's published SHA-512 integrity (`sha512-V/mpyJAoTsN4cnP31vc0wfNA1+p20evqqnap0KLoRUN0Yk/p3wN52DOEsL4oBFcLdb76hlpKPtzJIgo67j/XLw==`). See the upstream license here and dependency notices under `notices/` (standard-fonts, upng, pako and tslib). No publisher template or contract text is part of this dependency. Served locally on first PDF export; no browser CDN or package installation at runtime.
