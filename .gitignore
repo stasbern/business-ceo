@@ -1,5 +1,6 @@
 # Cargo build artifacts in every crate, including future nested crates.
 target/
+docs/
 
 # Local configuration, private source documents and buyer data are not fixtures.
 .env

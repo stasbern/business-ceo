@@ -22,6 +22,9 @@ fn isolated_probe(root: &Path) -> Command {
         "EMBEDDING_QUERY_TEMPLATE",
         "EMBEDDING_DOCUMENT_TEMPLATE",
         "LLM_TIMEOUT_SECS",
+        "LLM_MAX_TOKENS",
+        "LLM_REASONING_EFFORT",
+        "LLM_TEMPERATURE",
         "KB_DB",
     ] {
         cmd.env_remove(key);

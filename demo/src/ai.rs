@@ -481,31 +481,50 @@ pub struct Agents {
 
 impl Agents {
     pub fn new(provider: &OpenAI, model: &str, mode: &str) -> Result<Self> {
-        let agent = |instructions: &str, tokens| {
-            AgentBuilder::new(provider.chat(model))
+        // Reasoning models spend most of the output budget thinking before the JSON answer.
+        let tokens: u64 = setting("LLM_MAX_TOKENS")
+            .map_or(Ok(16_384), |s| s.parse())
+            .context("LLM_MAX_TOKENS must be a whole number of tokens")?;
+        let temperature: f64 = setting("LLM_TEMPERATURE")
+            .map_or(Ok(0.0), |s| s.parse())
+            .context("LLM_TEMPERATURE must be a number")?;
+        // Goes to the server's chat template (llama.cpp chat_template_kwargs); unset keeps the template default.
+        let extra = setting("LLM_REASONING_EFFORT").map(|e| {
+            let effort = e.parse::<f64>().map_or_else(|_| json!(e), |n| json!(n));
+            json!({"chat_template_kwargs": {"reasoning_effort": effort}})
+        });
+        let agent = |instructions: &str| {
+            let builder = AgentBuilder::new(provider.chat(model))
                 .preamble(instructions)
-                .temperature(0.0)
-                .max_tokens(tokens)
-                .build()
+                .temperature(temperature)
+                .max_tokens(tokens);
+            match &extra {
+                Some(params) => builder.additional_params(params.clone()),
+                None => builder,
+            }
+            .build()
         };
         let typed = match mode {
             "json" => None,
-            "tool" => Some(
-                ExtractorBuilder::<Extraction>::new(provider.chat(model))
+            "tool" => {
+                let mut builder = ExtractorBuilder::<Extraction>::new(provider.chat(model))
                     .append_preamble(&READ)
-                    .max_tokens(4096)
-                    .retries(0)
-                    .build(),
-            ),
+                    .max_tokens(tokens)
+                    .retries(0);
+                if let Some(params) = &extra {
+                    builder = builder.additional_params(params.clone());
+                }
+                Some(builder.build())
+            }
             _ => bail!("EXTRACTION_MODE must be json or tool"),
         };
         let seconds = setting("LLM_TIMEOUT_SECS").map_or(Ok(300), |s| s.parse::<u64>());
         Ok(Self {
-            reader: agent(&READ, 4096),
+            reader: agent(&READ),
             typed,
-            guide: agent(GROUND, 1500),
-            matcher: agent(MATCH, 1500),
-            selector: agent(RELEVANT, 2048),
+            guide: agent(GROUND),
+            matcher: agent(MATCH),
+            selector: agent(RELEVANT),
             limit: Duration::from_secs(
                 seconds.context("LLM_TIMEOUT_SECS must be a whole number of seconds")?,
             ),

@@ -142,6 +142,7 @@ The original task still runs without a database. To enable **Saved cars**, stop 
 | --- | --- |
 | Model list works, extraction does not | Confirm the exact model ID, base URL (not the full `/chat/completions` path), key if required, and chat template. Model enumeration alone does not test inference. Use `json` first. |
 | Model replies but the page reports invalid JSON | Check your server's chat template, context size and output format. A malformed response is an error. A well-formed response with unsupported quotes yields unknown fields instead. |
+| Log says `finish_reason=Length` / `ran out of output budget` | A reasoning model used the whole `LLM_MAX_TOKENS` thinking. Set `LLM_REASONING_EFFORT=low` (Inkling 2 Mini), or raise `LLM_MAX_TOKENS` within the server's context per slot. |
 | Guide returns unknown | Inspect whether any passage was retrieved. Ask about something the guides cover, in English if embeddings are off. An unverifiable quote or source ID is discarded rather than displayed. |
 | A link review shows few facts or no guide | Open **Listing evidence and extracted facts**: only values with a verbatim quote survive. Check `match_reason` under **Known risks**; a registration year outside the guide's years is rejected on purpose. |
 | Startup fails to open `data/kb.db` | Another workbench instance holds the RocksDB lock. Stop it, or point `KB_DB` elsewhere. |
