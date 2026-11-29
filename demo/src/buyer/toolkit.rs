@@ -287,6 +287,8 @@ pub struct Vision {
     pub model: String,
     url: String,
     key: String,
+    /// Reasoning models think before answering; too small a budget leaves no answer.
+    tokens: u64,
     client: reqwest::Client,
 }
 impl Vision {
@@ -316,18 +318,23 @@ impl Vision {
             "VISION_BASE_URL must be an http(s) URL without credentials"
         );
         let seconds = setting("LLM_TIMEOUT_SECS").map_or(Ok(300), |s| s.parse::<u64>())?;
+        let tokens = setting("LLM_MAX_TOKENS")
+            .map_or(Ok(16_384), |s| s.parse::<u64>())
+            .context("LLM_MAX_TOKENS must be a whole number of tokens")?;
         Ok(Some(Self::new(
             model,
             &base,
             key,
+            tokens,
             Duration::from_secs(seconds),
         )))
     }
-    fn new(model: String, base: &str, key: String, limit: Duration) -> Self {
+    fn new(model: String, base: &str, key: String, tokens: u64, limit: Duration) -> Self {
         Self {
             model,
             url: format!("{}/chat/completions", base.trim_end_matches('/')),
             key,
+            tokens,
             client: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(limit)
@@ -341,6 +348,7 @@ impl Vision {
             "test-vision".into(),
             base,
             "vision-key".into(),
+            16_384,
             Duration::from_secs(10),
         )
     }
@@ -361,7 +369,7 @@ impl Vision {
         let body = json!({
             "model": self.model,
             "temperature": 0,
-            "max_tokens": 2000,
+            "max_tokens": self.tokens,
             "messages": [
                 {"role": "system", "content": PHOTO},
                 {"role": "user", "content": [
@@ -385,9 +393,13 @@ impl Vision {
             "the vision model answered HTTP {status}: {}",
             v["error"]["message"]
         );
-        let text = v["choices"][0]["message"]["content"]
-            .as_str()
-            .context("the vision model sent no answer")?;
+        let choice = &v["choices"][0];
+        let text = choice["message"]["content"].as_str().unwrap_or_default();
+        ensure!(
+            !text.trim().is_empty(),
+            "the vision model sent no answer (finish reason {}); if it is \"length\", raise LLM_MAX_TOKENS",
+            choice["finish_reason"]
+        );
         Ok(validate_found(crate::ai::parse_json(text)?))
     }
 }

@@ -17,8 +17,13 @@ use tokio::time::timeout;
 
 use crate::rag::Passage;
 
+/// A setting from the environment or `.env`, without surrounding spaces: a key pasted as
+/// `LLM_API_KEY= sk-…` would otherwise be sent with the space and refused.
 pub fn setting(key: &str) -> Option<String> {
-    env::var(key).ok().filter(|s| !s.trim().is_empty())
+    env::var(key)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
 }
 
 pub fn connect(endpoint: &str, dialect_name: &str, key: &str) -> Result<OpenAI> {
@@ -1231,6 +1236,15 @@ impl Agents {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_are_read_without_surrounding_spaces() {
+        // SAFETY: the variable name is unique to this test.
+        unsafe { env::set_var("SETTING_TRIM_TEST", "  sk-abc \t") };
+        assert_eq!(setting("SETTING_TRIM_TEST").as_deref(), Some("sk-abc"));
+        unsafe { env::set_var("SETTING_TRIM_TEST", "   ") };
+        assert_eq!(setting("SETTING_TRIM_TEST"), None);
+    }
 
     #[test]
     fn the_parts_prompt_names_exactly_the_tools_this_question_has() {
