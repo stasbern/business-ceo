@@ -805,7 +805,8 @@ async fn tip(State(b): State<Arc<Buyer>>, Json(t): Json<Tip>) -> Result<Json<Val
             "reason": "No matching passage is available in the research."
         })));
     };
-    let hits = b.kb.search(&question, Some(&guide), 12).await.map_err(|_| {
+    let hits = b.kb.search(&question, Some(&guide), 12).await.map_err(|e| {
+        eprintln!("Buyer tip: research search failed: {e:#}");
         failure(
             StatusCode::BAD_GATEWAY,
             "The research search did not return usable evidence. The price comparison and viewing plan are still available.",

@@ -434,7 +434,12 @@ impl Kb {
     async fn refresh(&self, problems: Vec<String>) -> Result<Status> {
         let guides = self.count("guide").await?;
         let chunks = self.count("chunk").await?;
-        let embedded = self.count("chunk_vec").await?;
+        // Only the configured model's vectors count: after a model change the old ones do not
+        // match its queries, so embedding must run again before vector search can.
+        let embedded = match &self.encoder {
+            Some(e) => self.count_vectors(e.name()).await?,
+            None => self.count("chunk_vec").await?,
+        };
         let parts = self.count("part").await?;
         let mut s = self.status.lock().unwrap();
         s.guides = guides;
@@ -542,6 +547,15 @@ impl Kb {
         self.status.lock().unwrap().embedding = format!("failed: {reason}");
     }
 
+    async fn count_vectors(&self, model: &str) -> Result<usize> {
+        let rows: Vec<Value> = self
+            .db
+            .query("SELECT count() AS n FROM chunk_vec WHERE model = $m GROUP ALL")
+            .bind(("m", model.to_owned()))
+            .await?
+            .take(0)?;
+        Ok(rows.first().and_then(|r| r["n"].as_u64()).unwrap_or(0) as usize)
+    }
     async fn count(&self, table: &str) -> Result<usize> {
         let rows: Vec<Value> = self
             .values(&format!("SELECT count() AS n FROM {table} GROUP ALL"))

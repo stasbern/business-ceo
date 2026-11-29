@@ -132,7 +132,8 @@ fn retrieval(kb: &Kb) -> &'static str {
 async fn ask(State(app): Shared, Json(input): Json<Question>) -> Result<Json<Value>, Failure> {
     valid_question(&input)?;
     let chat = chat(&app)?;
-    let hits = app.kb.search(&input.question, None, 6).await.map_err(|_| {
+    let hits = app.kb.search(&input.question, None, 6).await.map_err(|e| {
+        eprintln!("Research question: search failed: {e:#}");
         failure(
             StatusCode::BAD_GATEWAY,
             "Research retrieval failed. Check the embedding service, or the startup log for the knowledge base.",

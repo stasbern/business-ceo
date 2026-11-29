@@ -141,6 +141,26 @@ async fn guides_become_typed_rows_and_unchanged_files_keep_their_vectors() {
     assert!(redone > 0 && redone < s.chunks, "{redone} of {}", s.chunks);
     assert!(kb.vectors_ready());
     assert!(!kb.search("Kühlmittel", None, 6).await.unwrap().is_empty());
+
+    // Vectors from another embedding model do not count: search stays keyword-only until
+    // they are replaced, instead of sending this model's queries at that model's index.
+    kb.db
+        .query("UPDATE chunk_vec SET model = 'old-model'; UPDATE kb_meta:embedding SET model = 'old-model';")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let s = kb.sync(research.path()).await.unwrap();
+    assert_eq!((s.embedded, s.embedding.as_str()), (0, "pending"));
+    assert!(!kb.vectors_ready());
+    assert!(kb.search("Kühlmittel", None, 6).await.unwrap().is_empty());
+    assert_eq!(
+        kb.embed_missing().await.unwrap(),
+        s.chunks,
+        "every passage re-embedded"
+    );
+    assert!(kb.vectors_ready());
+    assert!(!kb.search("Kühlmittel", None, 6).await.unwrap().is_empty());
     assert_eq!(
         kb.price_band("audi-a4-b8", 2013, None)
             .await
