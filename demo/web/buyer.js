@@ -303,6 +303,27 @@ function answerCard(a, open) {
     box.append(ul);
   } else box.append(item('p', 'No number for this part in the parts table. Use the search queries and diagram source below.'));
   if (x.rejected) box.append(item('small', `${x.rejected} number(s) the model offered are not in the parts table and are not shown.`));
+  const web = x.web, link = (url, text) => /^https?:\/\//.test(url) ? ext(url, text) : item('span', text);
+  if (x.web_candidates?.length) {
+    const d = item('div', ''), ul = item('ul', '');
+    for (const c of x.web_candidates) {
+      const li = item('li', `${c.oem}${c.note ? ' — ' + c.note : ''}: “${c.quote}” `);
+      li.append(link(c.url, c.title || new URL(c.url).hostname));
+      ul.append(li);
+    }
+    d.append(item('strong', 'Found on the web, not in the parts table'), item('small', 'Each number is quoted from the page linked. Web pages can be wrong or for another variant: confirm against the FIN before ordering.'), ul);
+    box.append(d);
+  }
+  if (x.web_rejected) box.append(item('small', `${x.web_rejected} web number(s) were not on the page cited and are not shown.`));
+  if (web) {
+    const d = item('details', ''), ul = item('ul', '');
+    for (const p of web.pages || []) { const li = item('li', ''); li.append(link(p.url, p.title || p.url)); ul.append(li); }
+    d.append(item('summary', `Web: ${web.searches?.length || 0} search(es), ${web.pages?.length || 0} page(s) read`));
+    if (web.note) d.append(item('p', web.note));
+    if (web.searches?.length) d.append(listBlock('Searched for', web.searches));
+    if (web.pages?.length) d.append(item('strong', 'Pages read'), ul);
+    box.append(d);
+  }
   box.append(listBlock('What decides the suffix or revision', x.suffix_depends_on), listBlock('Search queries to run yourself', x.search_queries));
   if (x.diagram) box.append(item('p', `Diagram: ${x.diagram}`));
   box.append(listBlock('Confirm before ordering', x.confirm), listBlock('Ask the seller', x.ask_seller_de, 'de'));
