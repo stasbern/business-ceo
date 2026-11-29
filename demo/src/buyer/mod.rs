@@ -175,6 +175,7 @@ pub fn routes_with(
         .route("/api/buyer/cars/{id}/parts", post(garage::fit))
         .route("/api/buyer/cars/{id}/parts/ask", post(garage::ask))
         .route("/api/buyer/cars/{id}/repair", post(garage::repair))
+        .route("/api/buyer/cars/{id}/repair/check", post(garage::check))
         .route("/api/buyer/cars/{id}/vin", post(garage::set_vin))
         .route("/research/{doc}/{section}", get(passage))
         .route("/api/buyer/toolkit", get(toolkit::get).put(toolkit::put))

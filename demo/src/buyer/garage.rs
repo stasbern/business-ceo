@@ -488,6 +488,80 @@ async fn read_pages(
     Ok((pages, missed))
 }
 
+/// Asks the model again whether this buyer can do the job with their current tools, on the
+/// guide's own pages: only the summary is redone, the manual is not searched or read again.
+pub(super) async fn check(
+    State(b): State<Arc<Buyer>>,
+    Path(key): Path<String>,
+    Json(r): Json<Repair>,
+) -> Result<Json<Value>, Failure> {
+    let agents = agents(&b)?;
+    let s = load(&b, &key).await?;
+    let wanted = crate::kb::topic_key(&r.topic);
+    let Some(saved) = s.guides.iter().rev().find(|g| {
+        g["topic"]
+            .as_str()
+            .is_some_and(|t| crate::kb::topic_key(t) == wanted)
+    }) else {
+        return Err(failure(
+            StatusCode::NOT_FOUND,
+            "There is no repair guide for this topic yet.",
+        ));
+    };
+    let mut guide = saved["guide"].clone();
+    let topic = saved["topic"].as_str().unwrap_or(&r.topic).to_owned();
+    let text: String = guide["pages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let steps: Vec<&str> = p["steps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|st| st["text"].as_str())
+                .collect();
+            format!(
+                "## {}\n{}",
+                p["path"].as_str().unwrap_or_default(),
+                steps.join("\n")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if text.trim().is_empty() {
+        return Err(failure(
+            StatusCode::CONFLICT,
+            "This guide has no manual page to judge. Use Search again.",
+        ));
+    }
+    let tools = super::toolkit::load(&b)
+        .await
+        .map(|k| k.names())
+        .unwrap_or_default();
+    if tools.is_empty() {
+        return Err(failure(
+            StatusCode::CONFLICT,
+            "Add your tools on the start page first.",
+        ));
+    }
+    let summary = agents
+        .repair_summary(
+            &car_facts(&s),
+            &topic,
+            guide["manual"]["title"].as_str().unwrap_or_default(),
+            &text,
+            &tools,
+        )
+        .await
+        .map_err(|e| model_failure("judging the job against your tools", &e))?;
+    guide["summary"] = json!(summary);
+    b.kb.add_repair_guide(&key, &topic, guide, agents.model())
+        .await
+        .map_err(stored)?;
+    shaped(&b, &key).await
+}
+
 /// A step-by-step guide for one part or problem from this model's workshop manual:
 /// the model finds the pages, the steps and figures are the manual's own.
 pub(super) async fn repair(

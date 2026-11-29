@@ -157,11 +157,15 @@ async fn mock_chat(
         let pages = input["pages"].as_str().unwrap();
         assert!(pages.contains("Remove the wheel.") || pages.contains("Remove the nuts"));
         // With a toolkit, one named tool is missing and one invented tool is not on the list.
-        let missing = input["buyer_tools"]
-            .is_array()
-            .then(|| json!([":T10149", "Laser cannon"]));
+        let owned = input["buyer_tools"].is_array();
+        let missing = owned.then(|| json!([":T10149", "Laser cannon"]));
+        // Judged for the buyer's tools.
+        let verdict = owned.then_some("with_more");
         json!({"overview": "Unbolt and swap the arm.", "matches_car": "The manual is a GTI petrol; the suspension is shared.",
-            "tools": [":T10149", "Hydraulic lift XYZ"], "missing_tools": missing, "cautions": ["Bolt 70 Nm + 90°"], "difficulty": "workshop", "difficulty_why": "Needs a lift and the special tool T10149."})
+            "tools": [":T10149", "Hydraulic lift XYZ"], "missing_tools": missing,
+            "for_buyer": verdict, "for_buyer_why": "You have the hammer and axle stands but no torque wrench or T10149.",
+            "to_get": ["Torque wrench (40–200 Nm)", ":T10149"],
+            "cautions": ["Bolt 70 Nm + 90°"], "difficulty": "workshop", "difficulty_why": "Needs a lift and the special tool T10149."})
     } else {
         let p = &input["passages"][0];
         if text.contains("WRONG_SOURCE") {
@@ -590,6 +594,52 @@ async fn a_repair_guide_follows_the_manual_page_with_its_figures_and_reads_the_s
         guide["summary"]["missing_tools"],
         json!([":T10149"]),
         "only named tools the toolkit lacks"
+    );
+    let fb = &guide["summary"]["for_buyer"];
+    assert_eq!(
+        fb["verdict"], "with_more",
+        "the model judges the job for these tools"
+    );
+    assert_eq!(
+        fb["to_get"],
+        json!(["Torque wrench (40–200 Nm)", ":T10149"])
+    );
+    assert_eq!(
+        fb["tools"],
+        json!([
+            "Hammer",
+            "Axle stands (jack stands), pair",
+            "Brake cleaner spray"
+        ]),
+        "the tools it was judged against"
+    );
+
+    // "Check again with my tools": only the summary is asked again, on the same pages.
+    let (calls, hits) = (h.calls().len(), h.manual_hits.load(Ordering::SeqCst));
+    let checked = h
+        .ok(
+            &format!("{path}/check"),
+            json!({"topic": "querlenker vorne links"}),
+        )
+        .await;
+    assert_eq!(h.calls().len(), calls + 1, "one summary call");
+    assert_eq!(
+        h.manual_hits.load(Ordering::SeqCst),
+        hits,
+        "the manual is not read again"
+    );
+    let rechecked = &checked["repair_guides"][0];
+    assert_eq!(checked["repair_guides"].as_array().unwrap().len(), 1);
+    assert_eq!(rechecked["guide"]["pages"], guide["pages"], "same pages");
+    assert_eq!(
+        rechecked["guide"]["summary"]["for_buyer"]["verdict"],
+        "with_more"
+    );
+    assert_eq!(
+        h.post(&format!("{path}/check"), json!({"topic": "no such guide"}))
+            .await
+            .status(),
+        404
     );
     assert_eq!(guide["summary"]["difficulty"], "workshop");
     assert_eq!(

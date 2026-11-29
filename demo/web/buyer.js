@@ -379,15 +379,37 @@ const JOB = {
   diy: ['Home job', 'Doable at home with basic hand tools.'],
   workshop: ['Workshop job', 'Plan for a workshop: the manual calls for equipment most driveways lack.'],
 };
+// The model's call for this buyer's tools: home job, home job after getting a few tools, workshop.
+const FOR_YOU = {
+  yes: ['Home job with your tools', 'diy'],
+  with_more: ['Home job if you get a few tools', 'maybe'],
+  no: ['Workshop job for you', 'workshop'],
+};
+const sameTools = (a, b) => [...a].sort().join('|') === [...b].sort().join('|');
 function guideCard(g, open) {
-  const x = g.guide || {}, s = x.summary || {}, job = JOB[s.difficulty];
-  const box = fold('guide', open, item('span', cap(g.topic)), job ? badge(job[0], s.difficulty) : badge(x.pages?.length ? 'manual steps' : 'no manual page'));
-  if (job) {
+  const x = g.guide || {}, s = x.summary || {}, job = JOB[s.difficulty], fb = s.for_buyer, you = fb && FOR_YOU[fb.verdict];
+  const head = you ? badge(you[0], you[1]) : job ? badge(job[0], s.difficulty) : badge(x.pages?.length ? 'manual steps' : 'no manual page');
+  const box = fold('guide', open, item('span', cap(g.topic)), head);
+  if (you) {
+    const c = item('div', '');
+    c.className = `callout ${you[1]}`;
+    c.append(item('strong', you[0]));
+    if (fb.why) c.append(item('p', fb.why));
+    if (fb.to_get?.length) c.append(item('p', `To get: ${fb.to_get.join(', ')}`));
+    if (job) c.append(item('small', `The manual’s own judgement: ${job[0].toLowerCase()}${s.difficulty_why ? ' — ' + s.difficulty_why : ''}`));
+    if (s.tools?.length) c.append(item('small', `Special tools and parts named: ${s.tools.join(', ')}`));
+    const now = toolkit ? [...toolkit.have, ...Object.values(toolkit.custom || {}).flat()] : null;
+    c.append(item('small', now && !sameTools(now, fb.tools)
+      ? `Judged against your toolkit as it was (${fb.tools.length} tools). It has changed since: check again with your tools.`
+      : `Judged by the chat model against your ${fb.tools.length} saved tools.`));
+    box.append(c);
+  } else if (job) {
     const c = item('div', '');
     c.className = `callout ${s.difficulty}`;
     c.append(item('strong', `${job[0]} — ${job[1]}`));
     if (s.difficulty_why) c.append(item('p', s.difficulty_why));
     if (s.tools?.length) c.append(item('small', `Special tools and parts named: ${s.tools.join(', ')}`));
+    c.append(item('small', toolCount(toolkit || {have: []}) ? 'Not yet judged against your tools: check again with your tools.' : 'Add your tools on the start page to see whether you can do this yourself.'));
     box.append(c);
   }
   // Against the buyer's saved toolkit: absent when they had none when the guide was made.
@@ -429,7 +451,10 @@ function guideCard(g, open) {
   links.className = 'links';
   if (x.youtube) links.append(ext(x.youtube, 'How-to videos on YouTube'), ' ');
   if (x.manual?.url) links.append(ext(x.manual.url, 'Whole workshop manual for this model'));
-  if (active?.saved && active.ai) links.append(' ', btn('Search again', () => repairCall(g.topic, true)));
+  if (active?.saved && active.ai) {
+    if (x.pages?.length && toolkit && toolCount(toolkit)) links.append(' ', btn('Check again with my tools', () => partsCall('/repair/check', {topic: g.topic}, `Asking the chat model whether you can do “${g.topic}” with your tools…`)));
+    links.append(' ', btn('Search again', () => repairCall(g.topic, true)));
+  }
   box.append(links, item('small', 'Steps and figures are the factory manual’s own, read from LEMON Manuals for this lookup. The manual can be for a sister variant; check the line above before you start.'));
   return box;
 }

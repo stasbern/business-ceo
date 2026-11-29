@@ -49,3 +49,5 @@ label.button.secondary{color:var(--green);background:#e8efe7}
 .photo-found ul{list-style:none;padding:0;margin:6px 0}
 .photo-found li label{display:flex;gap:8px;align-items:center;font-weight:450;margin:3px 0}
 @media(min-width:900px){.landing{grid-template-areas:"hero garage" "sample garage" "tools tools"}.landing>.toolkit{grid-area:tools}.kits{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.callout.maybe{background:#fff9e0;border-color:#c9a227;color:#5a4508}
+.badge.maybe{background:#fbf0c4;color:#6a520b}
