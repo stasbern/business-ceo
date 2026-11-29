@@ -67,3 +67,5 @@ label.button.secondary{color:var(--green);background:#e8efe7}
 .svc-need p{margin:6px 0}
 .svc-summary{background:#eef4e8;border-radius:10px;padding:10px 14px}
 .svc-summary ul{margin:6px 0 0}
+button.working{opacity:.65;cursor:progress}
+button.working::after{content:"";display:inline-block;width:.8em;height:.8em;margin-left:.5em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:-.1em;animation:spin .8s linear infinite}

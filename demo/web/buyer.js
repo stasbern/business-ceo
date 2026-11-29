@@ -19,6 +19,44 @@ function btn(text, fn, cls) {
   if (cls) b.className = cls;
   return b;
 }
+// Runs one action from a button without moving the page: the box it was pressed in (its
+// data-key) keeps its place on screen after the redraw, the button shows it is working,
+// and an error is shown in that box instead of at the top of the section.
+async function inPlace(button, run) {
+  const box = button.closest('[data-key]'), key = box?.dataset.key, top = box?.getBoundingClientRect().top;
+  button.disabled = true;
+  button.classList.add('working');
+  let error;
+  try {
+    await run();
+  } catch (e) {
+    error = e.message;
+  } finally {
+    const again = key && document.querySelector(`[data-key="${CSS.escape(key)}"]`);
+    const note = error && item('p', error);
+    if (note) note.className = 'notice error';
+    if (again) {
+      window.scrollBy(0, again.getBoundingClientRect().top - top);
+      if (note) {
+        if (again.tagName === 'DETAILS') again.open = true;
+        again.append(note);
+      }
+    } else if (note && button.isConnected) {
+      button.after(note);
+    }
+    if (button.isConnected) {
+      button.disabled = false;
+      button.classList.remove('working');
+    }
+  }
+}
+// A button for an action that redraws the parts or service section.
+function act(text, run) {
+  const b = item('button', text);
+  b.type = 'button';
+  b.onclick = () => inPlace(b, run);
+  return b;
+}
 function badge(text, kind) {
   const s = item('span', text);
   s.className = `badge${kind ? ' ' + kind : ''}`;
@@ -311,6 +349,7 @@ function fold(cls, open, ...summary) {
 function answerCard(a, open) {
   const x = a.answer || {}, n = x.candidates?.length || 0;
   const box = fold('answer', open, item('span', cap(x.part || a.question)), badge(n ? `${n} part number${n === 1 ? '' : 's'}` : 'no number in the table', n ? 'ok' : ''));
+  box.dataset.key = `answer:${topicKey(a.question)}`;
   box.append(item('small', `Asked “${a.question}” · ${when(a.asked_at)} · ${a.model}`));
   for (const [label, text] of [['VIN', x.vin], ['Catalogue group', x.catalog_group]]) if (text) box.append(item('p', `${label}: ${text}`));
   if (x.candidates?.length) {
@@ -390,6 +429,7 @@ function guideCard(g, open) {
   const x = g.guide || {}, s = x.summary || {}, job = JOB[s.difficulty], fb = s.for_buyer, you = fb && FOR_YOU[fb.verdict];
   const head = you ? badge(you[0], you[1]) : job ? badge(job[0], s.difficulty) : badge(x.pages?.length ? 'manual steps' : 'no manual page');
   const box = fold('guide', open, item('span', cap(g.topic)), head);
+  box.dataset.key = `guide:${topicKey(g.topic)}`;
   if (you) {
     const c = item('div', '');
     c.className = `callout ${you[1]}`;
@@ -452,8 +492,8 @@ function guideCard(g, open) {
   if (x.youtube) links.append(ext(x.youtube, 'How-to videos on YouTube'), ' ');
   if (x.manual?.url) links.append(ext(x.manual.url, 'Whole workshop manual for this model'));
   if (active?.saved && active.ai) {
-    if (x.pages?.length && toolkit && toolCount(toolkit)) links.append(' ', btn('Check again with my tools', () => partsCall('/repair/check', {topic: g.topic}, `Asking the chat model whether you can do “${g.topic}” with your tools…`)));
-    links.append(' ', btn('Search again', () => repairCall(g.topic, true)));
+    if (x.pages?.length && toolkit && toolCount(toolkit)) links.append(' ', act('Check again with my tools', () => partsCall('/repair/check', {topic: g.topic}, `Asking the chat model whether you can do “${g.topic}” with your tools…`, true)));
+    links.append(' ', act('Search again', () => repairCall(g.topic, true, true)));
   }
   box.append(links, item('small', 'Steps and figures are the factory manual’s own, read from LEMON Manuals for this lookup. The manual can be for a sister variant; check the line above before you start.'));
   return box;
@@ -487,7 +527,7 @@ function renderParts(r) {
     const links = item('p', '');
     links.className = 'links';
     if (ready && r.manual && !hasGuide(r, a.question)) {
-      links.append(btn('Step-by-step from the workshop manual', () => repairCall(a.question)));
+      links.append(act('Step-by-step from the workshop manual', () => repairCall(a.question, false, true)));
     }
     links.append(' ', ext(videos(r, a.question), 'How-to videos'));
     card.append(links);
@@ -523,16 +563,11 @@ function jobOf(g) {
   if (fb && FOR_YOU[fb.verdict]) return FOR_YOU[fb.verdict];
   return JOB[s.difficulty] ? [JOB[s.difficulty][0], s.difficulty] : null;
 }
-async function serviceCall(body, waiting) {
+async function serviceCall(body) {
   const r = active;
-  say(el('service-status'), waiting, 'busy');
   try {
     const s = await post(`/api/buyer/cars/${encodeURIComponent(r.saved.id)}/service`, body);
-    if (active !== r) return;
-    adopt(r, s);
-    say(el('service-status'), '');
-  } catch (e) {
-    if (active === r) say(el('service-status'), e.message, 'error');
+    if (active === r) adopt(r, s);
   } finally {
     if (active === r) renderParts(r);
   }
@@ -540,6 +575,7 @@ async function serviceCall(body, waiting) {
 function serviceTask(r, t) {
   const [label, kind] = SERVICE_STATE[t.state] || SERVICE_STATE.open;
   const box = fold('svc-task', openTasks.has(t.id), item('span', t.title), badge(label, kind));
+  box.dataset.key = `svc:${t.id}`;
   box.ontoggle = () => box.open ? openTasks.add(t.id) : openTasks.delete(t.id);
   if (t.note) {
     const n = item('p', t.note);
@@ -548,11 +584,11 @@ function serviceTask(r, t) {
   }
   box.append(listBlock(t.kind === 'check' ? 'How to check' : 'When it is due', t.how));
   const ready = !!r.saved;
-  const answer = (status, extra = {}) => serviceCall({task: t.id, status, ...extra}, `Saving “${t.title}”…`);
+  const answer = (status, extra = {}) => serviceCall({task: t.id, status, ...extra});
   const row = item('div', '');
   row.className = 'svc-answer';
   const pick = (text, status, cls = 'secondary') => {
-    const b = btn(text, () => answer(status));
+    const b = act(text, () => answer(status));
     b.className = `${cls}${t.answer?.status === status ? ' chosen' : ''}`;
     b.disabled = !ready;
     return b;
@@ -565,7 +601,7 @@ function serviceTask(r, t) {
     km.setAttribute('aria-label', `${t.title}: last done at km`);
     date.type = 'month'; date.value = t.answer?.date || '';
     date.setAttribute('aria-label', `${t.title}: last done in month`);
-    const save = btn('Save when it was done', () => answer('done', {km: km.value ? Number(km.value) : null, date: date.value || null}));
+    const save = act('Save when it was done', () => answer('done', {km: km.value ? Number(km.value) : null, date: date.value || null}));
     save.disabled = !ready;
     const when = item('div', '');
     when.className = 'svc-when';
@@ -573,7 +609,7 @@ function serviceTask(r, t) {
     row.append(when, pick("Don't know", 'unknown'), pick('Never done', 'never'), pick('Not applicable', 'na'));
   }
   if (t.answer) {
-    const clear = btn('Clear answer', () => answer('clear'));
+    const clear = act('Clear answer', () => answer('clear'));
     clear.className = 'link';
     row.append(clear);
   }
@@ -587,7 +623,7 @@ function serviceTask(r, t) {
       const nums = partNumbers(a);
       if (a) need.append(item('p', nums.length ? `Parts: ${nums.join(' · ')}` : 'Parts: no confirmed number yet; see the parts answer below for what decides it.'));
       else if (r.ai) {
-        const b = btn('Find the parts', () => partsCall('/parts/ask', {question: t.parts}, `Looking up the parts for “${t.title}”…`));
+        const b = act('Find the parts', () => partsCall('/parts/ask', {question: t.parts}, `Looking up the parts for “${t.title}”…`, true));
         b.className = 'secondary';
         b.disabled = !ready;
         need.append(b);
@@ -600,12 +636,12 @@ function serviceTask(r, t) {
       const g = guideFor(r, t.manual), job = jobOf(g);
       if (g) {
         links.append(' ', btn('Open the step-by-step guide', () => {
-          const card = [...document.querySelectorAll('#repair-guides > details')].find(d => topicKey(d.querySelector('summary').firstChild.textContent) === topicKey(cap(g.topic)));
+          const card = document.querySelector(`[data-key="${CSS.escape('guide:' + topicKey(g.topic))}"]`);
           if (card) { card.open = true; card.scrollIntoView({behavior: 'smooth', block: 'start'}); }
         }));
         if (job) links.append(' ', badge(job[0], job[1]));
       } else if (r.ai && ready) {
-        links.append(' ', btn('Step-by-step from the workshop manual', () => repairCall(t.manual)));
+        links.append(' ', act('Step-by-step from the workshop manual', () => repairCall(t.manual, false, true)));
       }
     }
     need.append(links);
@@ -641,7 +677,7 @@ function renderService(r) {
   el('service-summary').replaceChildren(sum);
   box.replaceChildren(...tasks.map(t => serviceTask(r, t)));
 }
-async function partsCall(path, body, waiting) {
+async function partsCall(path, body, waiting, quiet = false) {
   const r = active;
   say(el('parts-status'), waiting, 'busy');
   el('fit-parts').disabled = true;
@@ -653,7 +689,10 @@ async function partsCall(path, body, waiting) {
     say(el('parts-status'), '');
     return true;
   } catch (e) {
-    if (active === r) say(el('parts-status'), e.message, 'error');
+    if (active === r) {
+      say(el('parts-status'), quiet ? '' : e.message, quiet ? undefined : 'error');
+      if (quiet) throw e;
+    }
   } finally {
     if (active === r) renderParts(r);
   }
@@ -662,16 +701,20 @@ async function partsCall(path, body, waiting) {
 // One guide per part or problem: the same topic (ignoring case, spacing and end punctuation).
 const topicKey = t => t.split(/\s+/).join(' ').replace(/[.!?:;,]+$/, '').trim().toLowerCase();
 const hasGuide = (r, topic) => (r.repair_guides || []).some(g => topicKey(g.topic) === topicKey(topic));
-async function repairCall(topic, again = false) {
+async function repairCall(topic, again = false, quiet = false) {
   const r = active;
-  el('parts-panel').scrollIntoView({behavior: 'smooth'});
   if (!again && hasGuide(r, topic)) {
-    say(el('parts-status'), `There is already a repair guide for “${topic}” below. Use “Search again” in it to look again.`);
+    // Asking for a guide that exists means showing it: open it and move to it.
+    const card = document.querySelector(`[data-key="${CSS.escape('guide:' + topicKey(topic))}"]`);
+    if (card) {
+      card.open = true;
+      card.scrollIntoView({behavior: 'smooth', block: 'start'});
+    }
     return true;
   }
   if (!r.saved && !(r.id && await saveCar(r))) return;
   const what = again ? `Searching the workshop manual again for “${topic}”` : `Finding “${topic}” in the workshop manual`;
-  return partsCall('/repair', {topic, again}, `${what} and building the steps. A self-hosted model can take a few minutes…`);
+  return partsCall('/repair', {topic, again}, `${what} and building the steps. A self-hosted model can take a few minutes…`, quiet);
 }
 el('fit-parts').onclick = () => partsCall('/parts', {}, 'Asking your chat model which parts-table rows fit this car. A self-hosted model can take a few minutes…');
 el('ask-part').onsubmit = async e => {
@@ -1029,7 +1072,7 @@ function finish() {
         return what || c.title;
       };
       const label = !r.saved ? 'Save car and get a repair guide' : hasGuide(r, topic()) ? 'Show repair guide' : 'Repair guide';
-      if (r.ai && r.manual && (r.saved || r.id)) li.append(' ', btn(label, () => repairCall(topic())));
+      if (r.ai && r.manual && (r.saved || r.id)) li.append(' ', act(label, () => repairCall(topic(), false, true)));
       li.append(' ', ext(videos(r, `${c.title.split(':')[0]} ${c.bad_result || ''}`), 'How-to videos'));
     }
     ul.append(li);
