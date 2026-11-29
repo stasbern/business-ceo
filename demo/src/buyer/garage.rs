@@ -34,6 +34,9 @@ pub(super) struct Ask {
 #[serde(deny_unknown_fields)]
 pub(super) struct Repair {
     topic: String,
+    /// Search the manual again and replace this topic's guide; otherwise an existing one is kept.
+    #[serde(default)]
+    again: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -195,6 +198,27 @@ async fn shaped(b: &Buyer, key: &str) -> Result<Json<Value>, Failure> {
             card
         })
         .collect();
+    // Rows the fit left out, so "8 rows, 2 fit" says what the other 6 are for.
+    let other: Vec<Value> = if s.parts.is_empty() {
+        vec![]
+    } else {
+        rows.iter()
+            .filter(|r| !s.parts.iter().any(|p| p["key"] == r.key.as_str()))
+            .map(|r| json!({"part": r.part, "job": r.job, "fits": r.fits}))
+            .collect()
+    };
+    // Earlier copies of the same topic (from before one guide per topic) show once, newest.
+    let mut guides: Vec<&Value> = vec![];
+    for g in s.guides.iter().rev() {
+        let k = g["topic"].as_str().map(crate::kb::topic_key);
+        if !guides
+            .iter()
+            .any(|h| h["topic"].as_str().map(crate::kb::topic_key) == k)
+        {
+            guides.push(g);
+        }
+    }
+    guides.reverse();
     let or_empty = |v: &Value| if v.is_array() { v.clone() } else { json!([]) };
     Ok(Json(json!({
         "saved": {"id": key, "saved_at": c["saved_at"], "updated_at": c["updated_at"]},
@@ -207,7 +231,7 @@ async fn shaped(b: &Buyer, key: &str) -> Result<Json<Value>, Failure> {
         "seller_message": c["seller_message"], "focus": guide.map(|_| "viewing"),
         "ai": b.agents.is_some(), "parts": rows.len(), "manual": manual_link(&rows),
         "vin": vin_info(&s),
-        "known_parts": known, "part_answers": s.answers, "repair_guides": s.guides,
+        "known_parts": known, "other_parts": other, "part_answers": s.answers, "repair_guides": guides,
     })))
 }
 
@@ -480,6 +504,17 @@ pub(super) async fn repair(
     }
     let agents = agents(&b)?;
     let s = load(&b, &key).await?;
+    // One guide per part or problem: asking again shows it, only "Search again" replaces it.
+    let wanted = crate::kb::topic_key(topic);
+    if !r.again
+        && s.guides.iter().any(|g| {
+            g["topic"]
+                .as_str()
+                .is_some_and(|t| crate::kb::topic_key(t) == wanted)
+        })
+    {
+        return shaped(&b, &key).await;
+    }
     let rows = match s.car["guide_key"].as_str() {
         Some(g) => b.kb.parts(g).await.map_err(stored)?,
         None => vec![],
@@ -510,7 +545,7 @@ pub(super) async fn repair(
     }
     let sections = index.sections(150);
     let (mut tried, mut video, mut reason) = (vec![], None, None);
-    let (mut pages, mut missed) = (vec![], 0);
+    let (mut pages, mut missed, mut best) = (vec![], 0, vec![]);
     // When nothing among the best matches fits, the model searches once more with other words.
     for _ in 0..2 {
         let terms = agents
@@ -528,6 +563,9 @@ pub(super) async fn repair(
         if ranked.is_empty() {
             continue;
         }
+        if best.is_empty() {
+            best = ranked.iter().take(3).cloned().collect();
+        }
         let (chosen, why) = pick(agents, &car, topic, &index.title, &ranked).await?;
         reason = why;
         let (found, failed) = read_pages(&b, agents, &car, topic, &index.title, chosen).await?;
@@ -536,6 +574,14 @@ pub(super) async fn repair(
         if !pages.is_empty() {
             break;
         }
+    }
+    // Nothing the model would call a match: show the best keyword matches, labelled as such,
+    // rather than an empty guide.
+    let closest = pages.is_empty() && missed == 0 && !best.is_empty();
+    if closest {
+        let (found, failed) = read_pages(&b, agents, &car, topic, &index.title, best).await?;
+        missed += failed;
+        pages = found;
     }
     if pages.is_empty() && missed > 0 {
         return Err(failure(
@@ -578,6 +624,7 @@ pub(super) async fn repair(
         "youtube": youtube(&s, topic, video),
         "terms": tried,
         "reason": reason,
+        "closest": closest && !pages.is_empty(),
         "summary": summary,
         "pages": pages.iter().map(|(path, p)| json!({
             "url": p.url, "path": path, "title": p.title, "courtesy": p.courtesy,

@@ -5,7 +5,7 @@ mod garage;
 mod markdown;
 mod parts;
 
-pub use garage::StoredCar;
+pub use garage::{StoredCar, topic_key};
 pub use parts::{PartRow, normalize as normalize_oem};
 
 use crate::rag::{Encoder, Passage, words};

@@ -395,10 +395,13 @@ function guideCard(g, open) {
   if (s.matches_car) box.append(item('small', `Manual vs. this car: ${s.matches_car}`));
   if (!job) box.append(listBlock('Special tools and parts named in the manual', s.tools));
   box.append(listBlock('Cautions and torque values', s.cautions));
-  if (!x.pages?.length) {
-    const none = item('p', 'No matching procedure in this workshop manual. Try the manual link or the video search below.');
-    none.className = 'notice error';
-    box.append(none);
+  if (!x.pages?.length || x.closest) {
+    const why = x.reason ? ` The chat model: “${x.reason}”` : '';
+    const note = item('p', x.closest
+      ? `No page in this manual is for exactly this job, so these are its closest matches by keyword. Check they fit your car before you start.${why}`
+      : `No matching procedure in this workshop manual. Try the manual link or the video search below.${why}`);
+    note.className = x.closest ? 'notice' : 'notice error';
+    box.append(note);
   }
   for (const p of x.pages || []) {
     const sec = item('section', '');
@@ -418,6 +421,7 @@ function guideCard(g, open) {
   links.className = 'links';
   if (x.youtube) links.append(ext(x.youtube, 'How-to videos on YouTube'), ' ');
   if (x.manual?.url) links.append(ext(x.manual.url, 'Whole workshop manual for this model'));
+  if (active?.saved && active.ai) links.append(' ', btn('Search again', () => repairCall(g.topic, true)));
   box.append(links, item('small', 'Steps and figures are the factory manual’s own, read from LEMON Manuals for this lookup. The manual can be for a sister variant; check the line above before you start.'));
   return box;
 }
@@ -431,18 +435,25 @@ function renderParts(r) {
   el('manual-link').replaceChildren(...(r.manual ? [ext(r.manual, 'Workshop manual for this model (all topics)')] : []));
   el('fit-parts').disabled = !ready || !r.parts;
   for (const c of el('ask-part').elements) c.disabled = !ready;
-  const known = r.known_parts || [];
+  const known = r.known_parts || [], other = r.other_parts || [];
   el('known-parts').replaceChildren(...known.map(p => partCard(p, p.why && `Why: ${p.why}`)));
   el('known-box').hidden = !known.length;
-  el('known-summary').textContent = `${known.length} known part${known.length === 1 ? '' : 's'} fit this car`;
+  el('known-summary').textContent = `${known.length} of ${r.parts} parts-table row${r.parts === 1 ? '' : 's'} fit this car`;
+  el('other-parts').replaceChildren(...other.map(p => {
+    const li = item('li', `${p.part} — ${p.job}`);
+    li.append(item('small', `For: ${p.fits}`));
+    return li;
+  }));
+  el('other-box').hidden = !known.length || !other.length;
+  el('other-summary').textContent = `${other.length} row${other.length === 1 ? ' is' : 's are'} for other engines or variants`;
   const asked = (r.part_answers || []).slice().reverse(), guides = (r.repair_guides || []).slice().reverse();
   el('answers-title').hidden = !asked.length;
   el('guides-title').hidden = !guides.length;
   el('part-answers').replaceChildren(...asked.map((a, i) => {
-    const card = answerCard(a, i === 0 && !guides.some(g => g.topic === a.question));
+    const card = answerCard(a, i === 0 && !hasGuide(r, a.question));
     const links = item('p', '');
     links.className = 'links';
-    if (ready && r.manual && !guides.some(g => g.topic === a.question)) {
+    if (ready && r.manual && !hasGuide(r, a.question)) {
       links.append(btn('Step-by-step from the workshop manual', () => repairCall(a.question)));
     }
     links.append(' ', ext(videos(r, a.question), 'How-to videos'));
@@ -469,11 +480,19 @@ async function partsCall(path, body, waiting) {
   }
 }
 // Saves the car first when needed: a repair guide belongs to a saved car.
-async function repairCall(topic) {
+// One guide per part or problem: the same topic (ignoring case, spacing and end punctuation).
+const topicKey = t => t.split(/\s+/).join(' ').replace(/[.!?:;,]+$/, '').trim().toLowerCase();
+const hasGuide = (r, topic) => (r.repair_guides || []).some(g => topicKey(g.topic) === topicKey(topic));
+async function repairCall(topic, again = false) {
   const r = active;
   el('parts-panel').scrollIntoView({behavior: 'smooth'});
+  if (!again && hasGuide(r, topic)) {
+    say(el('parts-status'), `There is already a repair guide for “${topic}” below. Use “Search again” in it to look again.`);
+    return true;
+  }
   if (!r.saved && !(r.id && await saveCar(r))) return;
-  return partsCall('/repair', {topic}, `Finding “${topic}” in the workshop manual and building the steps. A self-hosted model can take a few minutes…`);
+  const what = again ? `Searching the workshop manual again for “${topic}”` : `Finding “${topic}” in the workshop manual`;
+  return partsCall('/repair', {topic, again}, `${what} and building the steps. A self-hosted model can take a few minutes…`);
 }
 el('fit-parts').onclick = () => partsCall('/parts', {}, 'Asking your chat model which parts-table rows fit this car. A self-hosted model can take a few minutes…');
 el('ask-part').onsubmit = async e => {
@@ -663,9 +682,11 @@ function finish() {
       const topic = () => {
         const row = el('defects').querySelector(`[data-check="${i}"]`);
         const what = row?.querySelector('.defect')?.value.trim();
-        return what || `${c.title}${c.bad_result ? ' — ' + c.bad_result : ''}`;
+        // The check's title names the job; its bad-result text only adds noise to a manual search.
+        return what || c.title;
       };
-      if (r.ai && r.manual && (r.saved || r.id)) li.append(' ', btn(r.saved ? 'Repair guide' : 'Save car and get a repair guide', () => repairCall(topic())));
+      const label = !r.saved ? 'Save car and get a repair guide' : hasGuide(r, topic()) ? 'Show repair guide' : 'Repair guide';
+      if (r.ai && r.manual && (r.saved || r.id)) li.append(' ', btn(label, () => repairCall(topic())));
       li.append(' ', ext(videos(r, `${c.title.split(':')[0]} ${c.bad_result || ''}`), 'How-to videos'));
     }
     ul.append(li);

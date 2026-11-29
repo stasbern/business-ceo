@@ -122,7 +122,7 @@ async fn mock_chat(
             "diagram": "catalog-parts.org, group 115", "confirm": ["Check the engine code on the Typenschein"],
             "ask_seller_de": ["Können Sie mir die FIN schicken?"], "open_questions": "Engine code"})
     } else if text.contains("Turn a car buyer's repair topic") {
-        assert_eq!(input["topic"], "Querlenker vorne links");
+        assert!(input["topic"].as_str().unwrap().starts_with("Querlenker"));
         let charm = input["sections"]
             .as_array()
             .unwrap()
@@ -133,6 +133,13 @@ async fn mock_chat(
             json!({"terms": ["control arm", "removing", "<part>"],
                 "youtube": "VW Golf 7 2.0 TDI front control arm replacement"})
         }
+    } else if text.contains("Pick the workshop-manual pages")
+        && input["topic"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("NOTHING_FITS")
+    {
+        json!({"pages": [], "reason": "No page in this manual is for this job."})
     } else if text.contains("Pick the workshop-manual pages") {
         assert!(input["manual"].as_str().unwrap().contains("GTI"));
         let pages = input["pages"].as_array().unwrap();
@@ -559,12 +566,45 @@ async fn a_repair_guide_follows_the_manual_page_with_its_figures_and_reads_the_s
         "index once, one page"
     );
 
-    // Asking again reads nothing from the site: index and page are cached.
-    let again = h
-        .ok(&path, json!({"topic": "Querlenker vorne links"}))
+    // One guide per topic: the same topic again (any case or spacing) shows the existing
+    // guide without asking the model or the site.
+    let calls = h.calls().len();
+    let same = h
+        .ok(&path, json!({"topic": "  querlenker   VORNE links. "}))
         .await;
-    assert_eq!(again["repair_guides"].as_array().unwrap().len(), 2);
+    assert_eq!(same["repair_guides"].as_array().unwrap().len(), 1);
+    assert_eq!(same["repair_guides"][0]["asked_at"], g["asked_at"]);
+    assert_eq!(
+        h.calls().len(),
+        calls,
+        "no model call for an existing guide"
+    );
+    // "Search again" replaces it; index and page come from the cache.
+    let again = h
+        .ok(
+            &path,
+            json!({"topic": "Querlenker vorne links", "again": true}),
+        )
+        .await;
+    assert_eq!(
+        again["repair_guides"].as_array().unwrap().len(),
+        1,
+        "replaced, not added"
+    );
+    assert!(h.calls().len() > calls, "searching again asks the model");
+
     assert_eq!(h.manual_hits.load(Ordering::SeqCst), 2);
+    // When the model calls no page a match, the best keyword matches are shown, labelled.
+    let closest = h
+        .ok(&path, json!({"topic": "Querlenker NOTHING_FITS"}))
+        .await;
+    let g2 = &closest["repair_guides"][1]["guide"];
+    assert_eq!(g2["closest"], true);
+    assert_eq!(g2["reason"], "No page in this manual is for this job.");
+    assert!(
+        !g2["pages"].as_array().unwrap().is_empty(),
+        "closest pages instead of none"
+    );
     let opened: Value = h
         .get(&format!("/api/buyer/cars/{id}"))
         .await

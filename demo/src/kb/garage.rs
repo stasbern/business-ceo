@@ -14,6 +14,15 @@ pub struct StoredCar {
     pub guides: Vec<Value>,
 }
 
+/// Topics that differ only in case, spacing or trailing punctuation are the same guide.
+pub fn topic_key(topic: &str) -> String {
+    topic
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_end_matches(['.', '!', '?', ':', ';', ','])
+        .to_lowercase()
+}
 fn now() -> String {
     chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
@@ -254,6 +263,7 @@ impl Kb {
         Ok(())
     }
 
+    /// Stores the car's one guide for this topic, replacing any earlier guide for the same topic.
     pub async fn add_repair_guide(
         &self,
         key: &str,
@@ -263,13 +273,30 @@ impl Kb {
     ) -> Result<()> {
         let _write = self.cars.lock().await;
         let now = now();
+        let earlier: Vec<Value> = self
+            .db
+            .query("SELECT record::id(id) AS id, topic FROM repair_guide WHERE car = type::record('car', $k)")
+            .bind(("k", key.to_owned()))
+            .await?
+            .take(0)?;
+        let same: Vec<String> = earlier
+            .iter()
+            .filter(|g| {
+                g["topic"]
+                    .as_str()
+                    .is_some_and(|t| topic_key(t) == topic_key(topic))
+            })
+            .filter_map(|g| g["id"].as_str().map(str::to_owned))
+            .collect();
         self.db
             .query(
                 "LET $car = type::record('car', $k);
+                 FOR $id IN $same { DELETE type::record('repair_guide', $id); };
                  CREATE repair_guide CONTENT { car: $car, asked_at: $now, topic: $t, model: $m, guide: $g };
                  UPDATE $car SET updated_at = $now;",
             )
             .bind(("k", key.to_owned()))
+            .bind(("same", same))
             .bind(("now", now))
             .bind(("t", topic.to_owned()))
             .bind(("m", model.to_owned()))
