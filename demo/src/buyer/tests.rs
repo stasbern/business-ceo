@@ -10,6 +10,7 @@ async fn buyer(research: &std::path::Path, store: &std::path::Path) -> Arc<Buyer
         postings: posting::Importer::new(),
         blank: blank::Blank::default(),
         recent: Mutex::default(),
+        manuals: crate::manual::Site::configured(),
     })
 }
 async fn review_json(b: &Arc<Buyer>, input: Input) -> Result<Value, Failure> {

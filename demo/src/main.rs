@@ -3,6 +3,7 @@ mod buyer;
 #[cfg(feature = "saved-cars")]
 mod cars;
 mod kb;
+mod manual;
 mod market_examples;
 mod model_guides;
 #[cfg(test)]

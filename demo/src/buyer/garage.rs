@@ -4,6 +4,7 @@ use super::{Buyer, Failure, failure, posting};
 use crate::{
     ai::{Agents, PartOption},
     kb::{PartRow, StoredCar},
+    manual::{self, Block},
 };
 use axum::{
     Json,
@@ -12,7 +13,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 const NO_MODEL: &str = "The parts assistant needs the chat model. Set LLM_BASE_URL and BASE_MODEL in the repository-root .env and restart.";
 
@@ -25,6 +26,23 @@ pub(super) struct Save {
 #[serde(deny_unknown_fields)]
 pub(super) struct Ask {
     question: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Repair {
+    topic: String,
+}
+
+/// The workshop manual the parts table names for this model (its most common link).
+pub(super) fn manual_link(rows: &[PartRow]) -> Option<String> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for url in rows.iter().filter_map(|r| r.manual_url.as_deref()) {
+        *counts.entry(url).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .max_by_key(|(_, n)| *n)
+        .map(|(u, _)| u.to_owned())
 }
 
 fn stored(e: anyhow::Error) -> Failure {
@@ -106,9 +124,9 @@ async fn shaped(b: &Buyer, key: &str) -> Result<Json<Value>, Failure> {
     {
         m.insert("stale".into(), json!(s));
     }
-    let parts = match guide {
-        Some(g) => b.kb.parts(g).await.map_err(stored)?.len(),
-        None => 0,
+    let rows = match guide {
+        Some(g) => b.kb.parts(g).await.map_err(stored)?,
+        None => vec![],
     };
     let known: Vec<Value> = s
         .parts
@@ -130,8 +148,8 @@ async fn shaped(b: &Buyer, key: &str) -> Result<Json<Value>, Failure> {
         "price_note": c["price_note"], "next": c["next"], "checks": or_empty(&c["checks"]),
         "applies": or_empty(&c["applies"]), "applies_note": c["applies_note"],
         "seller_message": c["seller_message"], "focus": guide.map(|_| "viewing"),
-        "ai": b.agents.is_some(), "parts": parts,
-        "known_parts": known, "part_answers": s.answers,
+        "ai": b.agents.is_some(), "parts": rows.len(), "manual": manual_link(&rows),
+        "known_parts": known, "part_answers": s.answers, "repair_guides": s.guides,
     })))
 }
 
@@ -263,6 +281,173 @@ pub(super) async fn ask(
         }
     }
     b.kb.add_part_answer(&key, question, stored_answer, agents.model())
+        .await
+        .map_err(stored)?;
+    shaped(&b, &key).await
+}
+
+fn manual_failure(e: anyhow::Error) -> Failure {
+    eprintln!("Workshop manual: {e:#}");
+    failure(
+        StatusCode::BAD_GATEWAY,
+        "The workshop-manual site did not return a usable page. The manual link still works; try again later.",
+    )
+}
+fn youtube(s: &StoredCar, topic: &str, query: Option<String>) -> String {
+    let query = query.unwrap_or_else(|| {
+        format!(
+            "{} {topic} repair",
+            s.car["summary"].as_str().unwrap_or("car")
+        )
+    });
+    let mut u = url::Url::parse("https://www.youtube.com/results").expect("static URL");
+    u.query_pairs_mut().append_pair("search_query", &query);
+    u.to_string()
+}
+/// Manual paragraphs become numbered steps; each figure belongs to the step before it.
+fn steps(blocks: &[Block]) -> Vec<Value> {
+    let mut steps: Vec<Value> = vec![];
+    for block in blocks {
+        match block {
+            Block::Text { text } => steps.push(json!({"text": text, "images": []})),
+            Block::Image { src, alt } => {
+                if steps.is_empty() {
+                    steps.push(json!({"text": null, "images": []}));
+                }
+                if let Some(images) = steps.last_mut().and_then(|s| s["images"].as_array_mut()) {
+                    images.push(json!({"src": src, "alt": alt}));
+                }
+            }
+        }
+    }
+    steps
+}
+async fn manual_page(b: &Buyer, url: &str) -> Result<manual::Page, Failure> {
+    if let Some(cached) = b.kb.manual_page(url).await.map_err(stored)?
+        && let Ok(page) = serde_json::from_value(cached)
+    {
+        return Ok(page);
+    }
+    let page = b.manuals.page(url).await.map_err(manual_failure)?;
+    b.kb.put_manual_page(url, json!(page))
+        .await
+        .map_err(stored)?;
+    Ok(page)
+}
+
+/// A step-by-step guide for one part or problem from this model's workshop manual:
+/// the model finds the pages, the steps and figures are the manual's own.
+pub(super) async fn repair(
+    State(b): State<Arc<Buyer>>,
+    Path(key): Path<String>,
+    Json(r): Json<Repair>,
+) -> Result<Json<Value>, Failure> {
+    let topic = r.topic.trim();
+    if !(3..=300).contains(&topic.chars().count()) {
+        return Err(failure(
+            StatusCode::BAD_REQUEST,
+            "Describe the part or problem in 3–300 characters.",
+        ));
+    }
+    let agents = agents(&b)?;
+    let s = load(&b, &key).await?;
+    let rows = match s.car["guide_key"].as_str() {
+        Some(g) => b.kb.parts(g).await.map_err(stored)?,
+        None => vec![],
+    };
+    let Some(link) = manual_link(&rows) else {
+        return Err(failure(
+            StatusCode::CONFLICT,
+            "The parts table has no workshop-manual link for this model.",
+        ));
+    };
+    let Some(base) = b.manuals.base(&link) else {
+        return Err(failure(
+            StatusCode::CONFLICT,
+            "The parts table's manual link is not on LEMON Manuals or CHARM, so it cannot be read here.",
+        ));
+    };
+    let car = car_facts(&s);
+    let terms = agents
+        .manual_terms(&car, topic)
+        .await
+        .map_err(|e| model_failure("finding manual search terms", &e))?;
+    let cached = b.kb.manual_index(base.as_str()).await.map_err(stored)?;
+    let (index, fresh) = b
+        .manuals
+        .index(&base, cached)
+        .await
+        .map_err(manual_failure)?;
+    if let Some((title, hrefs)) = fresh {
+        b.kb.put_manual_index(base.as_str(), &title, &hrefs)
+            .await
+            .map_err(stored)?;
+    }
+    let mut words = terms.terms.clone();
+    words.push(topic.to_owned());
+    let ranked = manual::rank(&index.entries, &words, 40);
+    let candidates: Vec<(String, String)> = ranked
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (format!("p{i}"), e.path.clone()))
+        .collect();
+    let (picked, reason) = agents
+        .manual_pages(&car, topic, &index.title, &candidates)
+        .await
+        .map_err(|e| model_failure("choosing manual pages", &e))?;
+    let mut pages = vec![];
+    for id in &picked {
+        let Some(entry) = id
+            .get(1..)
+            .and_then(|i| i.parse::<usize>().ok())
+            .and_then(|i| ranked.get(i))
+        else {
+            continue;
+        };
+        pages.push((entry.path.clone(), manual_page(&b, &entry.url).await?));
+    }
+    let text: String = pages
+        .iter()
+        .map(|(path, p)| {
+            let body: Vec<&str> = p
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Text { text } => Some(text.as_str()),
+                    Block::Image { .. } => None,
+                })
+                .collect();
+            format!("## {path}\n{}", body.join("\n"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let summary = if pages.is_empty() {
+        None
+    } else {
+        match agents
+            .repair_summary(&car, topic, &index.title, &text)
+            .await
+        {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("Repair guide: summary failed, steps are still shown: {e:#}");
+                None
+            }
+        }
+    };
+    let guide = json!({
+        "topic": topic,
+        "manual": {"url": base.as_str(), "title": index.title},
+        "youtube": youtube(&s, topic, terms.youtube),
+        "terms": terms.terms,
+        "reason": reason,
+        "summary": summary,
+        "pages": pages.iter().map(|(path, p)| json!({
+            "url": p.url, "path": path, "title": p.title, "courtesy": p.courtesy,
+            "steps": steps(&p.blocks),
+        })).collect::<Vec<_>>(),
+    });
+    b.kb.add_repair_guide(&key, topic, guide, agents.model())
         .await
         .map_err(stored)?;
     shaped(&b, &key).await

@@ -1,8 +1,11 @@
 //! Only compiled in tests. Exercises our HTTP API, the knowledge base and Rig's real HTTP
 //! transport against a scripted OpenAI-compatible provider.
 use super::*;
-use axum::http::HeaderMap;
-use std::sync::Mutex;
+use axum::http::{HeaderMap, Uri};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 type Log = Arc<Mutex<Vec<Value>>>;
 
@@ -118,6 +121,24 @@ async fn mock_chat(
             "search_queries": ["<make> <model> oil filter", "VW Golf 7 2.0 TDI oil filter 03N115562B"],
             "diagram": "catalog-parts.org, group 115", "confirm": ["Check the engine code on the Typenschein"],
             "ask_seller_de": ["Können Sie mir die FIN schicken?"], "open_questions": "Engine code"})
+    } else if text.contains("Turn a car buyer's repair topic") {
+        assert_eq!(input["topic"], "Querlenker vorne links");
+        json!({"terms": ["control arm", "removing", "<part>"],
+            "youtube": "VW Golf 7 2.0 TDI front control arm replacement"})
+    } else if text.contains("Pick the workshop-manual pages") {
+        assert!(input["manual"].as_str().unwrap().contains("GTI Autobahn"));
+        let pages = input["pages"].as_array().unwrap();
+        assert!(pages[0]["path"].as_str().unwrap().contains("Control Arm"));
+        json!({"pages": [pages[0]["id"], "p99"], "reason": "Removal procedure for the front control arm."})
+    } else if text.contains("Summarise one repair") {
+        assert!(
+            input["pages"]
+                .as_str()
+                .unwrap()
+                .contains("Remove the wheel.")
+        );
+        json!({"overview": "Unbolt and swap the arm.", "matches_car": "The manual is a GTI petrol; the suspension is shared.",
+            "tools": [":T10149", "Hydraulic lift XYZ"], "cautions": ["Bolt 70 Nm + 90°"], "difficulty": "workshop"})
     } else {
         let p = &input["passages"][0];
         if text.contains("WRONG_SOURCE") {
@@ -178,7 +199,24 @@ struct Harness {
     base: String,
     log: Log,
     client: reqwest::Client,
+    manual_hits: Arc<AtomicUsize>,
     _dirs: (tempfile::TempDir, tempfile::TempDir),
+}
+/// The parts fixture's manual link, https://manual.example/Volkswagen/2015/GTI/, served locally.
+async fn mock_manual(hits: Arc<AtomicUsize>) -> String {
+    serve(Router::new().fallback(move |uri: Uri| {
+        let hits = hits.clone();
+        async move {
+            hits.fetch_add(1, Ordering::SeqCst);
+            let html = if uri.path().ends_with("Single%20Page%29/") {
+                crate::manual::tests::INDEX
+            } else {
+                crate::manual::tests::PAGE
+            };
+            ([(axum::http::header::CONTENT_TYPE, "text/html")], html)
+        }
+    }))
+    .await
 }
 impl Harness {
     async fn start(mode: &str, hybrid: bool) -> Self {
@@ -223,7 +261,13 @@ impl Harness {
         kb.sync(research.path()).await.unwrap();
         kb.embed_missing().await.unwrap();
         log.lock().unwrap().clear();
-        let buyer = buyer::routes(kb.clone(), Some(agents.clone()));
+        let manual_hits = Arc::new(AtomicUsize::new(0));
+        let manual_site = mock_manual(manual_hits.clone()).await;
+        let buyer = buyer::routes_with(
+            kb.clone(),
+            Some(agents.clone()),
+            crate::manual::Site::for_test("manual.example", &manual_site),
+        );
         let router = routes(App {
             model_guides: Arc::new(model_guides::Catalog::load(None).unwrap()),
             #[cfg(feature = "saved-cars")]
@@ -240,6 +284,7 @@ impl Harness {
             base: serve(router.merge(buyer)).await,
             log,
             client: reqwest::Client::new(),
+            manual_hits,
             _dirs: (research, store),
         }
     }
@@ -371,6 +416,101 @@ async fn a_saved_car_gets_fitting_parts_and_playbook_answers_with_table_numbers_
     assert_eq!(del.status(), 204);
     assert_eq!(h.get(&format!("/api/buyer/cars/{id}")).await.status(), 404);
     assert_eq!(h.get("/api/buyer/cars/..%2Fsecret").await.status(), 404);
+}
+
+#[tokio::test]
+async fn a_repair_guide_follows_the_manual_page_with_its_figures_and_reads_the_site_once() {
+    let h = Harness::start("json", false).await;
+    let r: Value = h
+        .client
+        .post(format!("{}/api/buyer/posting-copy", h.base))
+        .header(
+            "x-posting-url",
+            "https://www.willhaben.at/iad/gebrauchtwagen/d/auto/fixture-9000000000000001/",
+        )
+        .body(include_str!("../tests/fixtures/willhaben-synthetic.html"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(r["manual"], "https://manual.example/Volkswagen/2015/GTI/");
+    let saved = h.ok("/api/buyer/cars", json!({"review": r["id"]})).await;
+    let id = saved["saved"]["id"].as_str().unwrap().to_owned();
+    let path = format!("/api/buyer/cars/{id}/repair");
+    assert_eq!(h.post(&path, json!({"topic": "x"})).await.status(), 400);
+
+    let car = h
+        .ok(&path, json!({"topic": "Querlenker vorne links"}))
+        .await;
+    let g = &car["repair_guides"][0];
+    assert_eq!(g["topic"], "Querlenker vorne links");
+    let guide = &g["guide"];
+    assert_eq!(
+        guide["manual"]["url"],
+        "https://manual.example/Volkswagen/2015/GTI/"
+    );
+    assert_eq!(
+        guide["manual"]["title"],
+        "2015 Volkswagen GTI Autobahn, 2.0L Eng VIN 4, Automatic DCT Trans"
+    );
+    assert_eq!(
+        guide["youtube"],
+        "https://www.youtube.com/results?search_query=VW+Golf+7+2.0+TDI+front+control+arm+replacement"
+    );
+    assert_eq!(
+        guide["terms"],
+        json!(["control arm", "removing"]),
+        "placeholders dropped"
+    );
+    let pages = guide["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 1, "an invented page id is ignored");
+    assert!(
+        pages[0]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://manual.example/")
+    );
+    let steps = pages[0]["steps"].as_array().unwrap();
+    assert_eq!(steps[0]["text"], "Remove the wheel.");
+    assert_eq!(
+        steps[0]["images"][0]["src"],
+        "https://manual.example/images25/GWWN40-1/"
+    );
+    assert_eq!(steps[1]["text"], "Loosen the bolts :T10149 -1-.");
+    assert_eq!(
+        pages[0]["courtesy"],
+        "Courtesy of VOLKSWAGEN GROUP OF AMERICA, INC."
+    );
+    assert_eq!(
+        guide["summary"]["tools"],
+        json!([":T10149"]),
+        "tools must be named in the pages"
+    );
+    assert_eq!(guide["summary"]["difficulty"], "workshop");
+    assert_eq!(
+        h.manual_hits.load(Ordering::SeqCst),
+        2,
+        "index once, one page"
+    );
+
+    // Asking again reads nothing from the site: index and page are cached.
+    let again = h
+        .ok(&path, json!({"topic": "Querlenker vorne links"}))
+        .await;
+    assert_eq!(again["repair_guides"].as_array().unwrap().len(), 2);
+    assert_eq!(h.manual_hits.load(Ordering::SeqCst), 2);
+    let opened: Value = h
+        .get(&format!("/api/buyer/cars/{id}"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        opened["repair_guides"][0]["guide"]["pages"][0]["steps"][0]["text"],
+        "Remove the wheel."
+    );
 }
 
 #[tokio::test]

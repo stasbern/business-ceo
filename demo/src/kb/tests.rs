@@ -52,7 +52,7 @@ pub(crate) fn mirror(dir: &Path) {
     .unwrap();
 }
 pub(crate) const PARTS: &str = "\"model\",\"guide_id\",\"fault_or_job\",\"part\",\"oem_number\",\"oem_numbers_clean\",\"fits\",\"label\",\"fault_basis\",\"source_1_name\",\"source_1_url\",\"image_url\",\"image_status\",\"manual_link\"
-\"VW Golf Mk7 (2012–2020)\",\"volkswagen-golf-7\",\"Oil service (1.6 / 2.0 TDI)\",\"Oil filter\",\"03N115562B\",\"03N115562B\",\"EA288 1.6 and 2.0 TDI\",\"Verified\",\"service item\",\"Cox Motor Parts\",\"https://parts.example/03n115562b\",\"https://img.example/03n.jpg\",\"direct_url_available\",\"https://manual.example/golf7\"
+\"VW Golf Mk7 (2012–2020)\",\"volkswagen-golf-7\",\"Oil service (1.6 / 2.0 TDI)\",\"Oil filter\",\"03N115562B\",\"03N115562B\",\"EA288 1.6 and 2.0 TDI\",\"Verified\",\"service item\",\"Cox Motor Parts\",\"https://parts.example/03n115562b\",\"https://img.example/03n.jpg\",\"direct_url_available\",\"https://manual.example/Volkswagen/2015/GTI/\"
 \"VW Golf Mk7 (2012–2020)\",\"volkswagen-golf-7\",\"Leaking water pump (GTI, R)\",\"Water pump + thermostat housing\",\"06L121012A + 06L121111H\",\"06L121012A 06L121111H\",\"EA888 Gen3 1.8 and 2.0 TSI\",\"Verified\",\"guide fault table\",\"VAG Parts\",\"https://parts.example/06l121012a\",\"\",\"no_direct_image\",\"\"
 \"Audi A4 B8 (2007–2015)\",\"audi-a4-b8\",\"Worn front control arms\",\"Upper arm straight left\",\"8K0407505A\",\"8K0407505A\",\"A4 B8\",\"Sourced\",\"guide fault table\",\"ECS Tuning\",\"https://parts.example/8k0407505a\",\"\",\"\",\"\"
 ";

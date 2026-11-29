@@ -224,3 +224,24 @@ DEFINE FIELD IF NOT EXISTS question ON part_answer TYPE string;
 DEFINE FIELD IF NOT EXISTS model ON part_answer TYPE string;
 DEFINE FIELD IF NOT EXISTS answer ON part_answer TYPE object FLEXIBLE;
 DEFINE INDEX IF NOT EXISTS part_answer_car ON part_answer FIELDS car;
+
+-- Workshop-manual pages read on demand (LEMON Manuals / CHARM), kept 30 days so a manual's
+-- 7 MB table of contents and each procedure page are fetched once, not per question.
+DEFINE TABLE IF NOT EXISTS manual_index SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS url ON manual_index TYPE string;
+DEFINE FIELD IF NOT EXISTS fetched_at ON manual_index TYPE string;
+DEFINE FIELD IF NOT EXISTS title ON manual_index TYPE string;
+DEFINE FIELD IF NOT EXISTS hrefs ON manual_index TYPE array<string>;
+DEFINE TABLE IF NOT EXISTS manual_page SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS url ON manual_page TYPE string;
+DEFINE FIELD IF NOT EXISTS fetched_at ON manual_page TYPE string;
+DEFINE FIELD IF NOT EXISTS page ON manual_page TYPE object FLEXIBLE;
+
+-- Step-by-step repair guides built for a saved car from its workshop manual.
+DEFINE TABLE IF NOT EXISTS repair_guide SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS car ON repair_guide TYPE record<car>;
+DEFINE FIELD IF NOT EXISTS asked_at ON repair_guide TYPE string;
+DEFINE FIELD IF NOT EXISTS topic ON repair_guide TYPE string;
+DEFINE FIELD IF NOT EXISTS model ON repair_guide TYPE string;
+DEFINE FIELD IF NOT EXISTS guide ON repair_guide TYPE object FLEXIBLE;
+DEFINE INDEX IF NOT EXISTS repair_guide_car ON repair_guide FIELDS car;

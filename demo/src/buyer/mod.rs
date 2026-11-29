@@ -45,6 +45,7 @@ struct Buyer {
     postings: posting::Importer,
     blank: blank::Blank,
     recent: Mutex<VecDeque<(String, Value)>>,
+    manuals: crate::manual::Site,
 }
 impl Buyer {
     fn remember(&self, id: String, review: Value) {
@@ -81,6 +82,13 @@ struct Tip {
 }
 
 pub fn routes(kb: Arc<Kb>, agents: Option<Arc<Agents>>) -> Router {
+    routes_with(kb, agents, crate::manual::Site::configured())
+}
+pub fn routes_with(
+    kb: Arc<Kb>,
+    agents: Option<Arc<Agents>>,
+    manuals: crate::manual::Site,
+) -> Router {
     let postings = posting::Importer::configured();
     eprintln!("{}", postings.describe());
     let b = Arc::new(Buyer {
@@ -89,6 +97,7 @@ pub fn routes(kb: Arc<Kb>, agents: Option<Arc<Agents>>) -> Router {
         postings,
         blank: blank::Blank::default(),
         recent: Mutex::default(),
+        manuals,
     });
     Router::new()
         .route(
@@ -151,6 +160,7 @@ pub fn routes(kb: Arc<Kb>, agents: Option<Arc<Agents>>) -> Router {
         )
         .route("/api/buyer/cars/{id}/parts", post(garage::fit))
         .route("/api/buyer/cars/{id}/parts/ask", post(garage::ask))
+        .route("/api/buyer/cars/{id}/repair", post(garage::repair))
         .route("/research/{doc}/{section}", get(passage))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .route(
@@ -314,6 +324,8 @@ struct Review {
     ai: bool,
     /// Parts-table rows for the matched guide's vehicle.
     parts: usize,
+    /// The model's workshop manual (all topics), from the parts table.
+    manual: Option<String>,
     /// Handle for saving this review.
     id: String,
 }
@@ -720,9 +732,9 @@ async fn build_review(
     .flatten()
     .collect::<Vec<_>>()
     .join(" ");
-    let parts = match &guide {
-        Some(g) => b.kb.parts(&g.id).await.map_err(storage_failure)?.len(),
-        None => 0,
+    let rows = match &guide {
+        Some(g) => b.kb.parts(&g.id).await.map_err(storage_failure)?,
+        None => vec![],
     };
     let review = Review {
         sample,
@@ -751,7 +763,8 @@ async fn build_review(
         applies_note,
         seller_message: format!("Guten Tag! {} Vielen Dank!", questions.join(" ")),
         ai: b.agents.is_some(),
-        parts,
+        parts: rows.len(),
+        manual: garage::manual_link(&rows),
         id: format!(
             "{:x}-{:x}",
             std::time::SystemTime::now()

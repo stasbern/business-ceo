@@ -155,21 +155,23 @@ function renderSave(r) {
   el('save').textContent = r.saved ? 'Save again' : 'Save this car';
   el('saved-note').textContent = !r.saved ? ' Not saved yet.' : ` Saved ${when(r.saved.updated_at)}.${live ? ' Saving again replaces it with this review.' : ''}`;
 }
-el('save').onclick = async () => {
-  const r = active;
+async function saveCar(r) {
   el('save').disabled = true;
   el('saved-note').textContent = ' Saving…';
   try {
     const s = await post('/api/buyer/cars', {review: r.id});
-    if (active !== r) return;
-    Object.assign(r, {saved: s.saved, known_parts: s.known_parts, part_answers: s.part_answers});
+    if (active !== r) return false;
+    for (const k of ['saved', 'known_parts', 'part_answers', 'repair_guides', 'manual', 'parts']) r[k] = s[k];
     renderSave(r);
     renderParts(r);
+    return true;
   } catch (e) {
     el('saved-note').textContent = ' ' + e.message;
     el('save').disabled = false;
+    return false;
   }
-};
+}
+el('save').onclick = () => saveCar(active);
 function partCard(p, extra) {
   const li = item('li', '');
   if (p.image_url) {
@@ -218,6 +220,46 @@ function answerCard(a) {
   if (x.open_questions) box.append(item('small', `Still unverified: ${x.open_questions}`));
   return box;
 }
+function picture(src, alt) {
+  const a = ext(src, ''), img = document.createElement('img');
+  img.src = src;
+  img.alt = alt || 'Manual figure';
+  img.loading = 'lazy';
+  img.referrerPolicy = 'no-referrer';
+  img.onerror = () => a.remove();
+  a.append(img);
+  return a;
+}
+const videos = (r, topic) => `https://www.youtube.com/results?search_query=${encodeURIComponent(`${r.car || r.title} ${topic} repair`)}`;
+function guideCard(g) {
+  const x = g.guide || {}, s = x.summary || {}, box = item('div', '');
+  box.className = 'guide';
+  box.append(item('h3', `Repair guide: ${g.topic}`), item('small', `${when(g.asked_at)} · ${g.model}${x.manual?.title ? ' · manual: ' + x.manual.title : ''}`));
+  if (s.overview) box.append(item('p', s.overview));
+  if (s.matches_car) box.append(item('small', `Manual vs. this car: ${s.matches_car}`));
+  if (s.difficulty) box.append(item('small', s.difficulty === 'diy' ? 'Doable at home with basic tools.' : 'Needs a workshop or special tools.'));
+  box.append(listBlock('Special tools and parts named in the manual', s.tools), listBlock('Cautions and torque values', s.cautions));
+  if (!x.pages?.length) box.append(item('p', 'No matching procedure in this workshop manual. Try the manual link or the video search below.'));
+  for (const p of x.pages || []) {
+    const sec = item('section', '');
+    sec.append(item('h4', p.title || p.path), item('small', p.path));
+    const ol = item('ol', '');
+    ol.className = 'steps';
+    for (const st of p.steps || []) {
+      const li = item('li', st.text || '');
+      for (const im of st.images || []) li.append(picture(im.src, im.alt));
+      ol.append(li);
+    }
+    sec.append(ol, ext(p.url, 'Open this page in the manual'));
+    if (p.courtesy) sec.append(item('small', p.courtesy));
+    box.append(sec);
+  }
+  const links = item('p', '');
+  if (x.youtube) links.append(ext(x.youtube, 'How-to videos on YouTube'), ' ');
+  if (x.manual?.url) links.append(ext(x.manual.url, 'Whole workshop manual for this model'));
+  box.append(links, item('small', 'Steps and figures are the factory manual’s own, read from LEMON Manuals for this lookup. The manual can be for a sister variant; check the line above before you start.'));
+  return box;
+}
 function renderParts(r) {
   const saved = !!r.saved, ready = saved && r.ai;
   el('parts-intro').textContent = [
@@ -225,11 +267,20 @@ function renderParts(r) {
     !saved && 'Save this car to use the parts assistant.',
     saved && !r.ai && 'The parts assistant needs the chat model.',
   ].filter(Boolean).join(' ');
+  el('manual-link').replaceChildren(...(r.manual ? [ext(r.manual, 'Workshop manual for this model (all topics)')] : []));
   el('fit-parts').disabled = !ready || !r.parts;
   for (const c of el('ask-part').elements) c.disabled = !ready;
   const known = el('known-parts');
   known.replaceChildren(...(r.known_parts || []).map(p => partCard(p, p.why && `Why: ${p.why}`)));
-  el('part-answers').replaceChildren(...(r.part_answers || []).slice().reverse().map(answerCard));
+  el('part-answers').replaceChildren(...(r.part_answers || []).slice().reverse().map(a => {
+    const card = answerCard(a);
+    if (ready && r.manual && !(r.repair_guides || []).some(g => g.topic === a.question)) {
+      card.append(btn('Step-by-step from the workshop manual', () => repairCall(a.question)));
+    }
+    card.append(' ', ext(videos(r, a.question), 'How-to videos'));
+    return card;
+  }));
+  el('repair-guides').replaceChildren(...(r.repair_guides || []).slice().reverse().map(guideCard));
 }
 async function partsCall(path, body, waiting) {
   const r = active;
@@ -239,7 +290,7 @@ async function partsCall(path, body, waiting) {
   try {
     const s = await post(`/api/buyer/cars/${encodeURIComponent(r.saved.id)}${path}`, body);
     if (active !== r) return;
-    Object.assign(r, {known_parts: s.known_parts, part_answers: s.part_answers, saved: s.saved});
+    for (const k of ['saved', 'known_parts', 'part_answers', 'repair_guides', 'manual', 'parts']) r[k] = s[k];
     el('parts-status').textContent = '';
     return true;
   } catch (e) {
@@ -248,11 +299,20 @@ async function partsCall(path, body, waiting) {
     if (active === r) renderParts(r);
   }
 }
+// Saves the car first when needed: a repair guide belongs to a saved car.
+async function repairCall(topic) {
+  const r = active;
+  el('parts-panel').scrollIntoView({behavior: 'smooth'});
+  if (!r.saved && !(r.id && await saveCar(r))) return;
+  return partsCall('/repair', {topic}, `Finding “${topic}” in the workshop manual and building the steps. A self-hosted model can take a few minutes…`);
+}
 el('fit-parts').onclick = () => partsCall('/parts', {}, 'Asking your chat model which parts-table rows fit this car. A self-hosted model can take a few minutes…');
 el('ask-part').onsubmit = async e => {
   e.preventDefault();
   const q = el('part-question').value.trim();
-  if (await partsCall('/parts/ask', {question: q}, `Working through the parts playbook for “${q}”. A self-hosted model can take a few minutes…`)) el('ask-part').reset();
+  if (!await partsCall('/parts/ask', {question: q}, `Working through the parts playbook for “${q}”. A self-hosted model can take a few minutes…`)) return;
+  el('ask-part').reset();
+  if (active.manual) await repairCall(q);
 };
 loadGarage();
 function render(r) {
@@ -398,8 +458,17 @@ function finish() {
     item('p', open ? 'Your answers flag something to verify, not a confirmed repair. Ask a mechanic to inspect it and quote the work.' : 'These checks do not replace a professional inspection. The market comparison is a starting point, not a guaranteed sale price.'));
   const ul = item('ul', '');
   answers.forEach((v, i) => {
-    const li = item('li', `${r.checks[i].title}: ${v}`);
+    const c = r.checks[i], li = item('li', `${c.title}: ${v}`);
     if (v === 'Concern' && !dealer(r)) li.append(' ', btn('Document verified defect', () => documentFinding(li, i)));
+    if (v !== 'Looks fine') {
+      const topic = () => {
+        const row = el('defects').querySelector(`[data-check="${i}"]`);
+        const what = row?.querySelector('.defect')?.value.trim();
+        return what || `${c.title}${c.bad_result ? ' — ' + c.bad_result : ''}`;
+      };
+      if (r.ai && r.manual && (r.saved || r.id)) li.append(' ', btn(r.saved ? 'Repair guide' : 'Save car and get a repair guide', () => repairCall(topic())));
+      li.append(' ', ext(videos(r, `${c.title.split(':')[0]} ${c.bad_result || ''}`), 'How-to videos'));
+    }
     ul.append(li);
   });
   p.append(ul);
