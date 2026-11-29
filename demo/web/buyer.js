@@ -21,12 +21,27 @@ function btn(text, fn) {
 const eur = c => new Intl.NumberFormat('en-IE', {style: 'currency', currency: 'EUR', minimumFractionDigits: c % 100 ? 2 : 0, maximumFractionDigits: 2}).format(c / 100);
 const num = n => n.toLocaleString('en-IE');
 async function post(path, body, signal) {
-  const r = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal});
+  return request('POST', path, body, signal);
+}
+async function request(method, path, body, signal) {
+  const init = {method, signal};
+  if (body !== undefined) {
+    init.headers = {'Content-Type': 'application/json'};
+    init.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, init);
   if (!r.ok) {
     const e = await r.json().catch(() => ({}));
-    throw Error(e.error || 'The review could not be loaded. Please try again.');
+    throw Error(e.error || 'The request failed. Please try again.');
   }
-  return r.json();
+  return r.status === 204 ? null : r.json();
+}
+function ext(url, text) {
+  const a = item('a', text);
+  a.href = url;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  return a;
 }
 let active, run = 0, controller, answers = [], noteUrl;
 function reset() {
@@ -45,6 +60,7 @@ function reset() {
   el('start').hidden = false;
   el('status').textContent = '';
   active = null;
+  loadGarage();
   el('posting-url').focus();
 }
 el('again').onclick = reset;
@@ -62,15 +78,7 @@ async function review(input) {
   try {
     const r = await post('/api/buyer/review', input, controller.signal);
     if (id !== run) return;
-    active = r;
-    answers = [];
-    render(r);
-    el('start').hidden = true;
-    el('report').hidden = false;
-    el('car').focus();
-    window.scrollTo(0, 0);
-    if (r.focus) readTip(r.focus, el('tip'), id);
-    else el('tip').textContent = 'No matching model-specific passage.';
+    show(r, id);
   } catch (e) {
     if (id === run) {
       el('status').textContent = e.message;
@@ -85,6 +93,168 @@ el('by-link').onsubmit = e => {
   review({kind: 'link', url: el('posting-url').value.trim()});
 };
 el('example').onclick = () => review({kind: 'sample'});
+function show(r, id) {
+  active = r;
+  answers = [];
+  render(r);
+  el('start').hidden = true;
+  el('report').hidden = false;
+  el('car').focus();
+  window.scrollTo(0, 0);
+  if (r.focus) readTip(r.focus, el('tip'), id);
+  else el('tip').textContent = 'No matching model-specific passage.';
+}
+const when = s => s ? new Date(s).toLocaleString('en-IE', {dateStyle: 'medium', timeStyle: 'short'}) : '';
+async function loadGarage() {
+  try {
+    const cars = await request('GET', '/api/buyer/cars');
+    const ul = el('garage');
+    ul.replaceChildren();
+    for (const c of cars) {
+      const li = item('li', '');
+      const facts = [c.year, c.km != null && `${num(c.km)} km`, c.ask_cents != null && `${eur(c.ask_cents)} asking`].filter(Boolean).join(' · ');
+      li.append(item('strong', c.title), item('small', [c.summary, facts].filter(Boolean).join(' — ')), item('small', `Saved ${when(c.updated_at)}${c.sample ? ' · illustrative example' : ''}`));
+      li.append(btn('Open', () => openCar(c.key)));
+      if (c.url) li.append(ext(c.url, 'Posting'), ' ');
+      li.append(btn('Delete', () => deleteCar(c.key, c.title)));
+      ul.append(li);
+    }
+    el('garage-box').hidden = !cars.length;
+  } catch (e) {
+    el('garage-status').textContent = e.message;
+    el('garage-box').hidden = false;
+  }
+}
+async function openCar(key) {
+  const id = ++run;
+  el('garage-status').textContent = 'Opening…';
+  try {
+    const r = await request('GET', `/api/buyer/cars/${encodeURIComponent(key)}`);
+    if (id !== run) return;
+    el('garage-status').textContent = '';
+    controller = new AbortController();
+    show(r, id);
+  } catch (e) {
+    el('garage-status').textContent = e.message;
+  }
+}
+async function deleteCar(key, title) {
+  if (!confirm(`Delete the saved ${title}, its facts and parts answers?`)) return;
+  try {
+    await request('DELETE', `/api/buyer/cars/${encodeURIComponent(key)}`);
+    el('garage-status').textContent = 'Deleted.';
+  } catch (e) {
+    el('garage-status').textContent = e.message;
+  }
+  loadGarage();
+}
+function renderSave(r) {
+  const live = !!r.id;
+  el('save').hidden = !live;
+  el('save').disabled = false;
+  el('save').textContent = r.saved ? 'Save again' : 'Save this car';
+  el('saved-note').textContent = !r.saved ? ' Not saved yet.' : ` Saved ${when(r.saved.updated_at)}.${live ? ' Saving again replaces it with this review.' : ''}`;
+}
+el('save').onclick = async () => {
+  const r = active;
+  el('save').disabled = true;
+  el('saved-note').textContent = ' Saving…';
+  try {
+    const s = await post('/api/buyer/cars', {review: r.id});
+    if (active !== r) return;
+    Object.assign(r, {saved: s.saved, known_parts: s.known_parts, part_answers: s.part_answers});
+    renderSave(r);
+    renderParts(r);
+  } catch (e) {
+    el('saved-note').textContent = ' ' + e.message;
+    el('save').disabled = false;
+  }
+};
+function partCard(p, extra) {
+  const li = item('li', '');
+  if (p.image_url) {
+    const img = document.createElement('img');
+    img.src = p.image_url;
+    img.alt = p.part;
+    img.loading = 'lazy';
+    img.referrerPolicy = 'no-referrer';
+    img.onerror = () => img.remove();
+    li.append(img);
+  }
+  const body = item('div', '');
+  body.append(item('strong', p.part), item('small', p.job), item('p', `OEM: ${p.oem}`), item('small', `Fits: ${p.fits}${p.label ? ' · ' + p.label : ''}`));
+  if (extra) body.append(item('small', extra));
+  const links = item('p', '');
+  for (const s of p.sources || []) links.append(ext(s.url, s.name), ' ');
+  if (p.manual_url) links.append(ext(p.manual_url, 'Workshop manual'));
+  body.append(links);
+  li.append(body);
+  return li;
+}
+function listBlock(title, items, lang) {
+  const d = item('div', '');
+  if (!items?.length) return d;
+  const ul = item('ul', '');
+  if (lang) ul.lang = lang;
+  for (const x of items) ul.append(item('li', x));
+  d.append(item('strong', title), ul);
+  return d;
+}
+function answerCard(a) {
+  const x = a.answer || {}, box = item('div', '');
+  box.className = 'answer';
+  box.append(item('h3', x.part || a.question), item('small', `Asked “${a.question}” · ${when(a.asked_at)} · ${a.model}`));
+  for (const [label, text] of [['VIN', x.vin], ['Catalogue group', x.catalog_group]]) if (text) box.append(item('p', `${label}: ${text}`));
+  if (x.candidates?.length) {
+    const ul = item('ul', '');
+    ul.className = 'parts';
+    for (const c of x.candidates) ul.append(c.part ? partCard(c.part, `Candidate ${c.oem}${c.note ? ' — ' + c.note : ''}`) : item('li', `Candidate ${c.oem}`));
+    box.append(ul);
+  } else box.append(item('p', 'No number for this part in the parts table. Use the search queries and diagram source below.'));
+  if (x.rejected) box.append(item('small', `${x.rejected} number(s) the model offered are not in the parts table and are not shown.`));
+  box.append(listBlock('What decides the suffix or revision', x.suffix_depends_on), listBlock('Search queries to run yourself', x.search_queries));
+  if (x.diagram) box.append(item('p', `Diagram: ${x.diagram}`));
+  box.append(listBlock('Confirm before ordering', x.confirm), listBlock('Ask the seller', x.ask_seller_de, 'de'));
+  if (x.open_questions) box.append(item('small', `Still unverified: ${x.open_questions}`));
+  return box;
+}
+function renderParts(r) {
+  const saved = !!r.saved, ready = saved && r.ai;
+  el('parts-intro').textContent = [
+    r.guide ? `The parts table has ${r.parts} row${r.parts === 1 ? '' : 's'} for this model.` : 'No buying guide matched this car, so the parts table has no rows for it; the assistant can still walk through the playbook.',
+    !saved && 'Save this car to use the parts assistant.',
+    saved && !r.ai && 'The parts assistant needs the chat model.',
+  ].filter(Boolean).join(' ');
+  el('fit-parts').disabled = !ready || !r.parts;
+  for (const c of el('ask-part').elements) c.disabled = !ready;
+  const known = el('known-parts');
+  known.replaceChildren(...(r.known_parts || []).map(p => partCard(p, p.why && `Why: ${p.why}`)));
+  el('part-answers').replaceChildren(...(r.part_answers || []).slice().reverse().map(answerCard));
+}
+async function partsCall(path, body, waiting) {
+  const r = active;
+  el('parts-status').textContent = waiting;
+  el('fit-parts').disabled = true;
+  for (const c of el('ask-part').elements) c.disabled = true;
+  try {
+    const s = await post(`/api/buyer/cars/${encodeURIComponent(r.saved.id)}${path}`, body);
+    if (active !== r) return;
+    Object.assign(r, {known_parts: s.known_parts, part_answers: s.part_answers, saved: s.saved});
+    el('parts-status').textContent = '';
+    return true;
+  } catch (e) {
+    if (active === r) el('parts-status').textContent = e.message;
+  } finally {
+    if (active === r) renderParts(r);
+  }
+}
+el('fit-parts').onclick = () => partsCall('/parts', {}, 'Asking your chat model which parts-table rows fit this car. A self-hosted model can take a few minutes…');
+el('ask-part').onsubmit = async e => {
+  e.preventDefault();
+  const q = el('part-question').value.trim();
+  if (await partsCall('/parts/ask', {question: q}, `Working through the parts playbook for “${q}”. A self-hosted model can take a few minutes…`)) el('ask-part').reset();
+};
+loadGarage();
 function render(r) {
   el('kind').textContent = r.sample ? 'Illustrative listing · buyer review' : 'Your listing · buyer review';
   el('car').textContent = r.title;
@@ -118,16 +288,6 @@ function render(r) {
   renderApplies(r);
   el('notes').replaceChildren(item('small', 'Owner-supplied research, not a workshop diagnosis. Open a source to see its exact section and line.'));
   el('tip').textContent = '';
-  const parts = el('parts');
-  parts.replaceChildren();
-  if (r.parts) {
-    const out = item('p', '');
-    out.setAttribute('role', 'status');
-    parts.append(
-      btn('How would I confirm a replacement part?', () => readTip('parts', out, run)),
-      out,
-      item('small', 'Procedure only. No part number, fitment or diagram has been verified for this car.'));
-  }
   const src = el('posting-source');
   src.replaceChildren();
   if (r.posting) {
@@ -138,6 +298,9 @@ function render(r) {
   initDraft(r);
   startChecklist();
   updateNote();
+  renderSave(r);
+  renderParts(r);
+  el('parts-status').textContent = '';
 }
 function renderApplies(r) {
   const box = el('applies');
@@ -196,7 +359,7 @@ function updateNote() {
 async function readTip(focus, out, id) {
   out.textContent = active?.ai ? 'Finding a source-backed answer with your configured models…' : 'Reading the local research…';
   try {
-    const a = await post('/api/buyer/tip', focus === 'viewing' ? {topic: focus, guide: active.guide, car: active.car} : {topic: focus}, controller.signal);
+    const a = await post('/api/buyer/tip', {topic: focus, guide: active.guide, car: active.car}, controller.signal);
     if (id !== run) return;
     out.replaceChildren(item('small', a.method || 'Research'), item('span', a.quote || a.reason));
     if (a.source) out.append(' ', cite(a.source));

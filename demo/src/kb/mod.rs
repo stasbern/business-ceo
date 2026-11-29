@@ -1,7 +1,12 @@
 //! Persistent knowledge base in embedded SurrealDB, rebuilt from docs/research by file hash.
 //! Code reads typed rows (prices, checks, faults, verdicts); retrieval reads `chunk`
 //! through BM25 full text and, once embedded, Nomic vectors fused by reciprocal rank.
+mod garage;
 mod markdown;
+mod parts;
+
+pub use garage::StoredCar;
+pub use parts::{PartRow, normalize as normalize_oem};
 
 use crate::rag::{Encoder, Passage, words};
 use anyhow::{Context, Result};
@@ -54,6 +59,7 @@ pub struct Status {
     pub embedded: usize,
     /// off, pending, ready or failed.
     pub embedding: String,
+    pub parts: usize,
     pub problems: Vec<String>,
 }
 
@@ -151,6 +157,7 @@ pub struct Kb {
     db: Surreal<Db>,
     encoder: Option<Arc<Encoder>>,
     writes: Mutex<()>,
+    cars: Mutex<()>,
     status: std::sync::Mutex<Status>,
 }
 
@@ -180,6 +187,7 @@ impl Kb {
             db,
             encoder,
             writes: Mutex::new(()),
+            cars: Mutex::new(()),
             status: std::sync::Mutex::new(Status {
                 embedding: embedding.into(),
                 ..Status::default()
@@ -215,12 +223,14 @@ impl Kb {
             .await?
             .into_iter()
             .collect();
+        let mut tables = vec![];
         for entry in entries {
             let name = entry.file_name().to_string_lossy().into_owned();
             let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
                 continue;
             };
-            if !meta.is_file() || !name.ends_with(".md") {
+            let csv = name.ends_with(".csv");
+            if !meta.is_file() || !(name.ends_with(".md") || csv) {
                 continue;
             }
             let mut bytes = vec![];
@@ -231,6 +241,12 @@ impl Kb {
                 problems.push(format!("{name}: not UTF-8; ignored"));
                 continue;
             };
+            if csv {
+                if parts::is_parts(&text) {
+                    tables.push((name, text));
+                }
+                continue;
+            }
             if !is_guide(&name, &text) {
                 continue;
             }
@@ -262,10 +278,73 @@ impl Kb {
                 self.delete(gone).await?;
             }
         }
+        self.sync_parts(tables, folder, &mut problems).await?;
         for g in self.guides().await? {
             problems.extend(g.problems.iter().map(|p| format!("{}: {p}", g.file)));
         }
         self.refresh(problems).await
+    }
+
+    /// Parts tables are replaced per file when their hash changes; rows keep content-derived keys.
+    async fn sync_parts(
+        &self,
+        tables: Vec<(String, String)>,
+        folder: bool,
+        problems: &mut Vec<String>,
+    ) -> Result<()> {
+        let stored: BTreeMap<String, String> = self
+            .values::<(String, String)>("SELECT VALUE [record::id(id), sha256] FROM part_file")
+            .await?
+            .into_iter()
+            .collect();
+        let mut seen = BTreeSet::new();
+        for (name, text) in tables {
+            let key = markdown::slug(name.trim_end_matches(".csv"));
+            seen.insert(key.clone());
+            let (rows, skipped) = match parts::parse(&text) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    problems.push(format!("{name}: {e}; ignored"));
+                    continue;
+                }
+            };
+            problems.extend(skipped.into_iter().map(|p| format!("{name}: {p}")));
+            let sha = format!("{:x}", Sha256::digest(text.as_bytes()));
+            if stored.get(&key) == Some(&sha) {
+                continue;
+            }
+            let rows: Vec<Value> = rows
+                .into_iter()
+                .map(|(k, row)| json!({"key": k, "row": row}))
+                .collect();
+            self.db
+                .query(
+                    "BEGIN TRANSACTION;
+                     DELETE part WHERE file = $f;
+                     FOR $r IN $rows {
+                         CREATE type::record('part', $r.key) CONTENT object::extend($r.row,
+                             { file: $f, guide: type::record('guide', $r.row.guide) });
+                     };
+                     UPSERT type::record('part_file', $f) CONTENT { sha256: $sha };
+                     COMMIT TRANSACTION;",
+                )
+                .bind(("f", key))
+                .bind(("rows", Value::from(rows)))
+                .bind(("sha", sha))
+                .await?
+                .check()
+                .with_context(|| format!("Cannot store {name} in the knowledge base"))?;
+        }
+        if folder {
+            for gone in stored.keys().filter(|k| !seen.contains(*k)) {
+                self.db
+                    .query("DELETE part WHERE file = $f; DELETE type::record('part_file', $f);")
+                    .bind(("f", gone.clone()))
+                    .await?
+                    .check()?;
+            }
+        }
+        Ok(())
     }
 
     async fn replace(&self, file: &str, sha: &str, p: markdown::Parsed) -> Result<()> {
@@ -350,10 +429,12 @@ impl Kb {
         let guides = self.count("guide").await?;
         let chunks = self.count("chunk").await?;
         let embedded = self.count("chunk_vec").await?;
+        let parts = self.count("part").await?;
         let mut s = self.status.lock().unwrap();
         s.guides = guides;
         s.chunks = chunks;
         s.embedded = embedded;
+        s.parts = parts;
         s.problems = problems;
         if self.encoder.is_some() && s.embedding != "failed" {
             s.embedding = if embedded == chunks {
@@ -529,6 +610,28 @@ impl Kb {
             .next()
             .map(serde_json::from_value)
             .transpose()?)
+    }
+    /// A guide's whole text as stored, section by section (the parts playbook is read this way).
+    pub async fn text(&self, guide: &str) -> Result<String> {
+        let sections: Vec<SectionRow> = self
+            .rows(
+                "SELECT heading, start, lines FROM section WHERE guide = type::record('guide', $g) ORDER BY start",
+                Some(guide),
+            )
+            .await?;
+        Ok(sections
+            .iter()
+            .map(|s| format!("## {}\n{}", s.heading, s.lines.join("\n")))
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+    /// Parts-table rows for a guide's vehicle, in file order.
+    pub async fn parts(&self, guide: &str) -> Result<Vec<PartRow>> {
+        self.rows(
+            "SELECT record::id(id) AS key, * FROM part WHERE guide = type::record('guide', $g) ORDER BY file, line",
+            Some(guide),
+        )
+        .await
     }
     /// Whether the guide's price table is split by mileage as well as registration year.
     pub async fn needs_mileage(&self, guide: &str) -> Result<bool> {

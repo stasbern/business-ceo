@@ -1,6 +1,7 @@
 //! Buyer entry point: one posting in, one plain-language brief out. The chat model reads
 //! the posting and picks the research guide; prices, checks and rules come from the knowledge base.
 mod blank;
+mod garage;
 mod posting;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -26,18 +27,37 @@ use car_buying_agent_at::{
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::sync::{Arc, LazyLock};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, LazyLock, Mutex},
+};
 
 const SAMPLE: &str = "VW Golf VII 2.0 TDI, Schaltgetriebe. Erstzulassung 2016, 165.000 km. Preis: 9.500 EUR. Standort Graz, Privatverkauf.";
 const SAMPLE_GUIDE: &str = "vw-golf-mk7";
 const MAX_TEXT: usize = 24_000;
 const NO_MODEL: &str = "Reading a posting needs the chat model. Set LLM_BASE_URL and BASE_MODEL in the repository-root .env and restart. The illustrative example works without it.";
+/// Recent reviews kept in memory so Save stores exactly what the buyer saw, without another model call.
+const RECENT: usize = 16;
 
 struct Buyer {
     kb: Arc<Kb>,
     agents: Option<Arc<Agents>>,
     postings: posting::Importer,
     blank: blank::Blank,
+    recent: Mutex<VecDeque<(String, Value)>>,
+}
+impl Buyer {
+    fn remember(&self, id: String, review: Value) {
+        let mut recent = self.recent.lock().unwrap();
+        if recent.len() >= RECENT {
+            recent.pop_front();
+        }
+        recent.push_back((id, review));
+    }
+    fn recalled(&self, id: &str) -> Option<Value> {
+        let recent = self.recent.lock().unwrap();
+        recent.iter().find(|(k, _)| k == id).map(|(_, r)| r.clone())
+    }
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -51,7 +71,6 @@ enum Input {
 #[serde(rename_all = "snake_case")]
 enum Topic {
     Viewing,
-    Parts,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,6 +88,7 @@ pub fn routes(kb: Arc<Kb>, agents: Option<Arc<Agents>>) -> Router {
         agents,
         postings,
         blank: blank::Blank::default(),
+        recent: Mutex::default(),
     });
     Router::new()
         .route(
@@ -124,6 +144,13 @@ pub fn routes(kb: Arc<Kb>, agents: Option<Arc<Agents>>) -> Router {
             }),
         )
         .route("/api/buyer/tip", post(tip))
+        .route("/api/buyer/cars", get(garage::list).post(garage::save))
+        .route(
+            "/api/buyer/cars/{id}",
+            get(garage::open).delete(garage::remove),
+        )
+        .route("/api/buyer/cars/{id}/parts", post(garage::fit))
+        .route("/api/buyer/cars/{id}/parts/ask", post(garage::ask))
         .route("/research/{doc}/{section}", get(passage))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .route(
@@ -156,19 +183,24 @@ fn sample_facts() -> Vec<Fact> {
     .collect()
 }
 /// Sourced facts as the model's view of the car: single fields as values, lists as arrays.
-fn car_json(facts: &[Fact]) -> Value {
+fn car_json<'a>(facts: impl IntoIterator<Item = (&'a str, &'a str)>) -> Value {
     let mut car = Map::new();
-    for f in facts.iter().filter(|f| f.label == "sourced") {
-        let Some(v) = &f.value else { continue };
-        match car.get_mut(f.field) {
+    for (field, v) in facts {
+        match car.get_mut(field) {
             Some(Value::Array(items)) => items.push(json!(v)),
             Some(single) => *single = json!([single.take(), v]),
             None => {
-                car.insert(f.field.into(), json!(v));
+                car.insert(field.into(), json!(v));
             }
         }
     }
     Value::Object(car)
+}
+fn sourced(facts: &[Fact]) -> impl Iterator<Item = (&str, &str)> {
+    facts
+        .iter()
+        .filter(|f| f.label == "sourced")
+        .filter_map(|f| Some((f.field, f.value.as_deref()?)))
 }
 fn same_make(a: &str, b: &str) -> bool {
     let norm = |s: &str| match s.trim().to_lowercase().as_str() {
@@ -280,7 +312,10 @@ struct Review {
     seller_message: String,
     focus: Option<&'static str>,
     ai: bool,
-    parts: bool,
+    /// Parts-table rows for the matched guide's vehicle.
+    parts: usize,
+    /// Handle for saving this review.
+    id: String,
 }
 
 async fn review(
@@ -503,7 +538,7 @@ async fn build_review(
             )
         }
     };
-    let car = car_json(&facts);
+    let car = car_json(sourced(&facts));
     let year = Fact::registration_year(&facts);
     let km = Fact::number(&facts, "km");
     let ask = Fact::number(&facts, "price").map(|eur| eur * 100);
@@ -685,7 +720,11 @@ async fn build_review(
     .flatten()
     .collect::<Vec<_>>()
     .join(" ");
-    Ok(Json(Review {
+    let parts = match &guide {
+        Some(g) => b.kb.parts(&g.id).await.map_err(storage_failure)?.len(),
+        None => 0,
+    };
+    let review = Review {
         sample,
         posting: provenance,
         listing: text,
@@ -712,30 +751,36 @@ async fn build_review(
         applies_note,
         seller_message: format!("Guten Tag! {} Vielen Dank!", questions.join(" ")),
         ai: b.agents.is_some(),
-        parts: guides.iter().any(|g| g.kind == "playbook"),
-    }))
+        parts,
+        id: format!(
+            "{:x}-{:x}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+            sequence()
+        ),
+    };
+    b.remember(
+        review.id.clone(),
+        serde_json::to_value(&review).map_err(|_| storage_failure(anyhow::anyhow!("review")))?,
+    );
+    Ok(Json(review))
+}
+fn sequence() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 async fn tip(State(b): State<Arc<Buyer>>, Json(t): Json<Tip>) -> Result<Json<Value>, Failure> {
     let guides = b.kb.guides().await.map_err(storage_failure)?;
-    let (guide, question) = match t.topic {
-        Topic::Viewing => {
-            let car: String = t.car.unwrap_or_default().chars().take(120).collect();
-            (
-                t.guide
-                    .filter(|id| guides.iter().any(|g| &g.id == id && g.kind == "generation")),
-                format!("Known faults to check at a viewing of this car: {car}"),
-            )
-        }
-        Topic::Parts => (
-            guides
-                .iter()
-                .find(|g| g.kind == "playbook")
-                .map(|g| g.id.clone()),
-            "What vehicle information do I need to confirm an exact part number and its revision?"
-                .into(),
-        ),
-    };
+    let Topic::Viewing = t.topic;
+    let car: String = t.car.unwrap_or_default().chars().take(120).collect();
+    let guide = t
+        .guide
+        .filter(|id| guides.iter().any(|g| &g.id == id && g.kind == "generation"));
+    let question = format!("Known faults to check at a viewing of this car: {car}");
     let Some(guide) = guide else {
         return Ok(Json(json!({
             "quote": null,
@@ -765,13 +810,10 @@ async fn tip(State(b): State<Arc<Buyer>>, Json(t): Json<Tip>) -> Result<Json<Val
         })))
     } else {
         // Without a model, a matching known fault is the most useful excerpt for a viewing.
-        let p = match t.topic {
-            Topic::Viewing => hits
-                .iter()
-                .find(|p| p.source().contains("/known-faults#"))
-                .or(hits.first()),
-            Topic::Parts => hits.first(),
-        };
+        let p = hits
+            .iter()
+            .find(|p| p.source().contains("/known-faults#"))
+            .or(hits.first());
         Ok(Json(json!({
             "quote": p.map(|p| p.en.as_str()),
             "source": p.map(|p| p.source()),

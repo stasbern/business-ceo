@@ -6,13 +6,19 @@
     <form id="by-link"><label for="posting-url">Willhaben car posting</label><div class="link-row"><input id="posting-url" type="url" maxlength="2048" required placeholder="Paste the full willhaben.at posting link" autocomplete="off"><button type="submit">Review this link</button></div><small>Reads only the one posting you link, once. No marketplace search.</small></form>
     <article class="sample"><div class="tag">Illustrative listing</div><h2>Volkswagen Golf VII</h2><p>2016 · 2.0 TDI manual · 165,000 km · Graz</p><p class="ask">€9,500 <small>asking price</small></p><button id="example" type="button">Review the example Golf →</button></article>
     <p id="status" role="status" aria-live="polite"></p><button id="cancel" class="back" type="button" hidden>Cancel review</button>
+    <section id="garage-box" hidden aria-labelledby="garage-title"><h2 id="garage-title">Saved cars</h2><ul id="garage" class="garage"></ul><p id="garage-status" role="status"></p></section>
   </section>
   <section id="report" hidden aria-label="Your buyer review"><button type="button" class="back" id="again">← Review another listing</button><p class="eyebrow" id="kind"></p><h1 id="car" tabindex="-1"></h1><p id="specs" class="lead"></p>
+    <p class="save-row"><button id="save" class="secondary" type="button">Save this car</button><small id="saved-note" role="status"></small></p>
     <article class="panel verdict"><p class="eyebrow">Before you travel</p><h2 id="next"></h2><p id="price"></p><div id="basis"></div></article>
     <article class="panel"><p class="eyebrow">Your next move</p><h2>Ask the seller</h2><p>Here’s a German message you can use. Nothing is sent for you.</p><blockquote id="message" lang="de"></blockquote><button id="copy" class="secondary" type="button">Copy seller message</button><small id="copied" role="status"></small></article>
     <article class="panel"><p class="eyebrow">From the buying guide</p><h2>Known risks for this car</h2><div id="applies"></div></article>
     <article id="viewing" class="panel"><p class="eyebrow">At the car</p><h2>Take the checks with you</h2><div id="inspection"></div><p id="tip" aria-live="polite"></p></article>
-    <details id="research"><summary>Research and parts guidance</summary><div id="notes"></div><div id="parts"></div></details>
+    <article id="parts-panel" class="panel"><p class="eyebrow">Parts</p><h2>Parts for this car</h2><p id="parts-intro"></p>
+      <button id="fit-parts" class="secondary" type="button">Find known parts for this car</button><ul id="known-parts" class="parts"></ul>
+      <form id="ask-part"><label for="part-question">Which part are you looking for?</label><div class="link-row"><input id="part-question" maxlength="300" minlength="3" required placeholder="e.g. front control arm, left" autocomplete="off"><button type="submit">Ask the parts assistant</button></div><small>The assistant works through the parts playbook for this car. Part numbers come only from the parts table; it has no web access.</small></form>
+      <p id="parts-status" role="status" aria-live="polite"></p><div id="part-answers"></div></article>
+    <details id="research"><summary>Research notes</summary><div id="notes"></div></details>
     <details><summary>Listing evidence and extracted facts</summary><p id="reader"></p><div id="posting-source"></div><pre id="raw"></pre><div id="facts"></div></details>
     <p><a id="download" class="download" download="viewing-note.txt">Download viewing note</a></p><details><summary>Read or copy the note here instead</summary><pre id="note-text"></pre></details><small>Includes your current observations and source references. No account needed.</small>
     <details id="draft" class="panel"><summary>Prepare an unsigned purchase draft</summary><p id="draft-intro">For a private-to-private sale only. Review the vehicle facts; add only defects you can document. The asking price is never copied into the agreed price.</p>

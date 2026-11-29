@@ -9,6 +9,7 @@ async fn buyer(research: &std::path::Path, store: &std::path::Path) -> Arc<Buyer
         agents: None,
         postings: posting::Importer::new(),
         blank: blank::Blank::default(),
+        recent: Mutex::default(),
     })
 }
 async fn review_json(b: &Arc<Buyer>, input: Input) -> Result<Value, Failure> {
@@ -173,7 +174,7 @@ fn car_facts_reach_the_model_as_values_and_lists_as_arrays() {
             label: "sourced",
         });
     }
-    let car = car_json(&facts);
+    let car = car_json(sourced(&facts));
     assert_eq!(car["km"], "165000");
     assert_eq!(car["recent_work"], json!(["Zahnriemen neu", "Bremsen neu"]));
     assert!(same_make("VW", "Volkswagen") && !same_make("VW", "Audi"));

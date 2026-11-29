@@ -92,6 +92,32 @@ async fn mock_chat(
             .map(|f| &f["id"])
             .collect();
         json!({"apply": apply, "addressed": [{"id": apply[0], "quote": "Schaltgetriebe"}]})
+    } else if text.contains("Decide which rows of an owner's parts table fit") {
+        let fit: Vec<Value> = input["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["fits"].as_str().unwrap().contains("TDI"))
+            .map(|r| json!({"id": r["id"], "why": "2.0 TDI named in the posting."}))
+            .chain([json!({"id": "not-a-row", "why": "invented"})])
+            .collect();
+        json!({"fit": fit})
+    } else if text.contains("pin down one OEM part") {
+        assert!(
+            input["playbook"]
+                .as_str()
+                .unwrap()
+                .contains("Find candidate part numbers")
+        );
+        assert_eq!(input["car"]["km"], "167000");
+        let row = &input["rows"][0];
+        json!({"part": "oil filter", "vin": null, "catalog_group": "ETKA main group 1 (engine)",
+            "candidates": [{"row": row["id"], "oem": row["oem"], "note": "EA288"},
+                           {"row": row["id"], "oem": "XXX999999"}],
+            "suffix_depends_on": ["engine code"],
+            "search_queries": ["<make> <model> oil filter", "VW Golf 7 2.0 TDI oil filter 03N115562B"],
+            "diagram": "catalog-parts.org, group 115", "confirm": ["Check the engine code on the Typenschein"],
+            "ask_seller_de": ["Können Sie mir die FIN schicken?"], "open_questions": "Engine code"})
     } else {
         let p = &input["passages"][0];
         if text.contains("WRONG_SOURCE") {
@@ -184,6 +210,11 @@ impl Harness {
         });
         let (research, store) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         crate::kb::tests::mirror(research.path());
+        std::fs::write(
+            research.path().join("oem-part-lookup-playbook.md"),
+            PLAYBOOK,
+        )
+        .unwrap();
         let kb = Arc::new(
             Kb::open(&store.path().join("kb.db"), encoder.clone())
                 .await
@@ -242,6 +273,104 @@ fn sourced<'a>(r: &'a Value, field: &str) -> Option<&'a Value> {
         .unwrap()
         .iter()
         .find(|f| f["field"] == field && f["label"] == "sourced")
+}
+const PLAYBOOK: &str = "# OEM Part Number & Diagram Lookup — Agent Playbook\n\n## Inputs\n\n- Vehicle: make, model, generation, model year or a VIN.\n\n## Step 3 — Find candidate part numbers\n\n```\n<make> <model> <chassis> <part description> part number\n```\n";
+
+#[tokio::test]
+async fn a_saved_car_gets_fitting_parts_and_playbook_answers_with_table_numbers_only() {
+    let h = Harness::start("json", false).await;
+    let r = h
+        .client
+        .post(format!("{}/api/buyer/posting-copy", h.base))
+        .header(
+            "x-posting-url",
+            "https://www.willhaben.at/iad/gebrauchtwagen/d/auto/fixture-9000000000000001/",
+        )
+        .body(include_str!("../tests/fixtures/willhaben-synthetic.html"))
+        .send()
+        .await
+        .unwrap();
+    let r: Value = r.json().await.unwrap();
+    assert_eq!(r["parts"], 2, "the Golf Mk7 rows of the parts table");
+    assert_eq!(
+        h.post("/api/buyer/cars", json!({"review": "gone"}))
+            .await
+            .status(),
+        410
+    );
+    let saved = h.ok("/api/buyer/cars", json!({"review": r["id"]})).await;
+    let id = saved["saved"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(saved["guide"], "vw-golf-mk7");
+    assert_eq!(saved["posting"]["url"], r["posting"]["url"]);
+    assert_eq!(saved["listing"], r["listing"]);
+    assert_eq!(sourced(&saved, "km").unwrap()["value"], "167000");
+    assert_eq!(saved["market"]["median"], 9000);
+    assert_eq!(saved["applies"], r["applies"]);
+    let calls = h.calls().len();
+
+    let fitted = h
+        .ok(&format!("/api/buyer/cars/{id}/parts"), json!({}))
+        .await;
+    let known = fitted["known_parts"].as_array().unwrap();
+    assert_eq!(known.len(), 1, "the TSI water pump does not fit a 2.0 TDI");
+    assert_eq!(known[0]["part"], "Oil filter");
+    assert_eq!(known[0]["why"], "2.0 TDI named in the posting.");
+    assert_eq!(known[0]["image_url"], "https://img.example/03n.jpg");
+    assert_eq!(
+        known[0]["sources"][0]["url"],
+        "https://parts.example/03n115562b"
+    );
+
+    let answered = h
+        .ok(
+            &format!("/api/buyer/cars/{id}/parts/ask"),
+            json!({"question": "oil filter"}),
+        )
+        .await;
+    let a = &answered["part_answers"][0];
+    assert_eq!(a["question"], "oil filter");
+    let c = &a["answer"]["candidates"];
+    assert_eq!(c.as_array().unwrap().len(), 1);
+    assert_eq!(c[0]["oem"], "03N115562B");
+    assert_eq!(c[0]["part"]["sources"][0]["name"], "Cox Motor Parts");
+    assert_eq!(a["answer"]["rejected"], 1);
+    assert_eq!(
+        a["answer"]["search_queries"],
+        json!(["VW Golf 7 2.0 TDI oil filter 03N115562B"])
+    );
+    assert_eq!(
+        h.calls().len(),
+        calls + 2,
+        "one fit call, one playbook call"
+    );
+
+    let again = h.ok("/api/buyer/cars", json!({"review": r["id"]})).await;
+    assert_eq!(
+        again["saved"]["id"],
+        id.as_str(),
+        "one posting stays one car"
+    );
+    assert_eq!(again["known_parts"].as_array().unwrap().len(), 1);
+    let list: Vec<Value> = h.get("/api/buyer/cars").await.json().await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["key"], id.as_str());
+    let opened: Value = h
+        .get(&format!("/api/buyer/cars/{id}"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(opened["part_answers"].as_array().unwrap().len(), 1);
+
+    let del = h
+        .client
+        .delete(format!("{}/api/buyer/cars/{id}", h.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del.status(), 204);
+    assert_eq!(h.get(&format!("/api/buyer/cars/{id}")).await.status(), 404);
+    assert_eq!(h.get("/api/buyer/cars/..%2Fsecret").await.status(), 404);
 }
 
 #[tokio::test]
@@ -306,7 +435,7 @@ async fn the_example_and_research_pages_make_no_model_or_embedding_call() {
     let r = h.ok("/api/buyer/review", json!({"kind":"sample"})).await;
     assert_eq!(r["market"]["median"], 9000);
     let topics: Vec<Value> = h.get("/api/guide/topics").await.json().await.unwrap();
-    assert_eq!(topics.len(), 2, "project notes are not buyer guides");
+    assert_eq!(topics.len(), 3, "project notes are not buyer guides");
     assert!(
         topics
             .iter()

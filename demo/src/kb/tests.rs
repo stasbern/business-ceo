@@ -44,12 +44,18 @@ async fn encoder() -> Arc<Encoder> {
 pub(crate) fn mirror(dir: &Path) {
     std::fs::write(dir.join("Buying_Guide_Golf.md"), GOLF).unwrap();
     std::fs::write(dir.join("audi-a4-b8.md"), AUDI).unwrap();
+    std::fs::write(dir.join("parts.csv"), PARTS).unwrap();
     std::fs::write(
         dir.join("RT-1-notes.md"),
         "# RT-1 project notes\nNot buyer knowledge.",
     )
     .unwrap();
 }
+pub(crate) const PARTS: &str = "\"model\",\"guide_id\",\"fault_or_job\",\"part\",\"oem_number\",\"oem_numbers_clean\",\"fits\",\"label\",\"fault_basis\",\"source_1_name\",\"source_1_url\",\"image_url\",\"image_status\",\"manual_link\"
+\"VW Golf Mk7 (2012–2020)\",\"volkswagen-golf-7\",\"Oil service (1.6 / 2.0 TDI)\",\"Oil filter\",\"03N115562B\",\"03N115562B\",\"EA288 1.6 and 2.0 TDI\",\"Verified\",\"service item\",\"Cox Motor Parts\",\"https://parts.example/03n115562b\",\"https://img.example/03n.jpg\",\"direct_url_available\",\"https://manual.example/golf7\"
+\"VW Golf Mk7 (2012–2020)\",\"volkswagen-golf-7\",\"Leaking water pump (GTI, R)\",\"Water pump + thermostat housing\",\"06L121012A + 06L121111H\",\"06L121012A 06L121111H\",\"EA888 Gen3 1.8 and 2.0 TSI\",\"Verified\",\"guide fault table\",\"VAG Parts\",\"https://parts.example/06l121012a\",\"\",\"no_direct_image\",\"\"
+\"Audi A4 B8 (2007–2015)\",\"audi-a4-b8\",\"Worn front control arms\",\"Upper arm straight left\",\"8K0407505A\",\"8K0407505A\",\"A4 B8\",\"Sourced\",\"guide fault table\",\"ECS Tuning\",\"https://parts.example/8k0407505a\",\"\",\"\",\"\"
+";
 
 #[tokio::test]
 async fn guides_become_typed_rows_and_unchanged_files_keep_their_vectors() {
@@ -203,6 +209,98 @@ async fn hybrid_search_finds_german_questions_and_never_returns_rejected_claims(
 }
 
 #[tokio::test]
+async fn parts_rows_link_to_guides_and_keep_their_keys_across_unrelated_edits() {
+    let (research, store) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    mirror(research.path());
+    let kb = Kb::open(&store.path().join("kb.db"), None).await.unwrap();
+    let s = kb.sync(research.path()).await.unwrap();
+    assert_eq!(s.parts, 3);
+    let golf = kb.parts("vw-golf-mk7").await.unwrap();
+    assert_eq!(golf.len(), 2);
+    assert_eq!(golf[0].oem_numbers, ["03N115562B"]);
+    assert_eq!(golf[0].sources[0].url, "https://parts.example/03n115562b");
+    assert_eq!(
+        golf[0].image_url.as_deref(),
+        Some("https://img.example/03n.jpg")
+    );
+    assert!(golf[1].image_url.is_none());
+    let first = golf[0].key.clone();
+    let edited = PARTS.replace("8K0407505A\",\"8K0407505A", "8K0407505N\",\"8K0407505N");
+    std::fs::write(research.path().join("parts.csv"), edited).unwrap();
+    kb.sync(research.path()).await.unwrap();
+    assert_eq!(kb.parts("vw-golf-mk7").await.unwrap()[0].key, first);
+    assert_eq!(
+        kb.parts("audi-a4-b8").await.unwrap()[0].oem_numbers,
+        ["8K0407505N"]
+    );
+    std::fs::remove_file(research.path().join("parts.csv")).unwrap();
+    assert_eq!(kb.sync(research.path()).await.unwrap().parts, 0);
+}
+
+#[tokio::test]
+async fn a_saved_car_keeps_its_review_and_facts_and_one_posting_stays_one_car() {
+    let (research, store) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    mirror(research.path());
+    let kb = Kb::open(&store.path().join("kb.db"), None).await.unwrap();
+    kb.sync(research.path()).await.unwrap();
+    let review = json!({
+        "sample": false, "listing": "VW Golf VII, 167000 km", "reader": "model",
+        "posting": {"url": "https://www.willhaben.at/iad/gebrauchtwagen/d/auto/x-1/", "method": "direct HTTPS",
+            "read_at": "2026-11-29T10:00:00Z", "published": "2026-11-20"},
+        "facts": [{"field": "km", "value": "167000", "quote": "167000 km", "label": "sourced"},
+                  {"field": "vin", "value": null, "quote": null, "label": "unknown"}],
+        "title": "VW Golf Mk7", "car": "VW Golf VII", "guide": "vw-golf-mk7", "match_reason": "Golf VII",
+        "year": 2016, "km": 167000, "ask_cents": 975000, "difference_cents": 75000,
+        "market": {"median": 9000, "low": 6900, "high": null, "date": "2026-11-28"},
+        "price_note": "note", "next": "next", "checks": [{"title": "Coolant", "bad_result": null}],
+        "applies": [], "applies_note": null, "seller_message": "Guten Tag!",
+    });
+    let key = kb.save_car(&review, Some("1")).await.unwrap();
+    let car = kb.car(&key).await.unwrap().unwrap();
+    assert_eq!(car.car["guide_key"], "vw-golf-mk7");
+    assert_eq!(car.car["market"]["median"], 9000);
+    assert_eq!(car.car["checks"][0]["title"], "Coolant");
+    assert_eq!(car.facts.len(), 2);
+    assert_eq!(car.facts[0]["value"], "167000");
+    let part = kb.parts("vw-golf-mk7").await.unwrap()[0].key.clone();
+    kb.set_car_parts(&key, &[(part, "2.0 TDI".into())], "test")
+        .await
+        .unwrap();
+    kb.add_part_answer(&key, "oil filter", json!({"candidates": []}), "test")
+        .await
+        .unwrap();
+
+    let mut again = review.clone();
+    again["ask_cents"] = json!(900000);
+    again["facts"] =
+        json!([{"field": "km", "value": "168000", "quote": "168000 km", "label": "sourced"}]);
+    assert_eq!(kb.save_car(&again, Some("1")).await.unwrap(), key);
+    let car = kb.car(&key).await.unwrap().unwrap();
+    assert_eq!(
+        (car.car["ask_cents"].as_i64(), car.facts.len()),
+        (Some(900000), 1)
+    );
+    assert_eq!(car.parts[0]["row"]["part"], "Oil filter");
+    assert_eq!(car.answers[0]["question"], "oil filter");
+    let other = kb.save_car(&review, None).await.unwrap();
+    assert_ne!(other, key);
+    assert_eq!(kb.cars().await.unwrap().len(), 2);
+
+    // Re-importing research leaves saved cars and their part links alone.
+    std::fs::write(
+        research.path().join("Buying_Guide_Golf.md"),
+        GOLF.replace("€9,000)", "€9,100)"),
+    )
+    .unwrap();
+    kb.sync(research.path()).await.unwrap();
+    assert_eq!(kb.car(&key).await.unwrap().unwrap().parts.len(), 1);
+
+    assert!(kb.delete_car(&key).await.unwrap());
+    assert!(kb.car(&key).await.unwrap().is_none());
+    assert!(!kb.delete_car(&key).await.unwrap());
+}
+
+#[tokio::test]
 async fn repository_research_loads_cleanly() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/research");
     if !dir
@@ -216,6 +314,11 @@ async fn repository_research_loads_cleanly() {
     let s = kb.sync(&dir).await.unwrap();
     assert!(s.problems.is_empty(), "{:#?}", s.problems);
     assert_eq!(s.guides, 14);
+    if dir.join("parts_with_image_links.csv").is_file() {
+        assert!(s.parts > 100, "{}", s.parts);
+        assert!(!kb.parts("vw-golf-mk7").await.unwrap().is_empty());
+        assert!(!kb.parts("bmw-3er-e90").await.unwrap().is_empty());
+    }
     let facelift = kb
         .price_band("vw-golf-mk7", 2018, Some(160_000))
         .await

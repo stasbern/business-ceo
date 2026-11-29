@@ -494,9 +494,10 @@ async fn main() -> Result<()> {
     let report = kb.sync(research_dir).await?;
     let shown = std::path::absolute(research_dir).unwrap_or_else(|_| research_dir.to_owned());
     eprintln!(
-        "Knowledge base {kb_path}: {} guides, {} passages from {} ({} embedded)",
+        "Knowledge base {kb_path}: {} guides, {} passages, {} parts rows from {} ({} embedded)",
         report.guides,
         report.chunks,
+        report.parts,
         shown.display(),
         report.embedded
     );

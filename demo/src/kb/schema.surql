@@ -140,3 +140,87 @@ DEFINE FIELD IF NOT EXISTS embedding ON chunk_vec TYPE array<float>;
 DEFINE INDEX IF NOT EXISTS chunk_vec_chunk ON chunk_vec FIELDS chunk UNIQUE;
 
 DEFINE TABLE IF NOT EXISTS kb_meta SCHEMALESS;
+
+-- The owner's parts table (docs/research/*.csv): OEM numbers per fault or service job.
+-- `guide` is derived from the vehicle name; it may point at a vehicle without a buying guide.
+DEFINE TABLE IF NOT EXISTS part SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS file ON part TYPE string;
+DEFINE FIELD IF NOT EXISTS line ON part TYPE int;
+DEFINE FIELD IF NOT EXISTS guide ON part TYPE record<guide>;
+DEFINE FIELD IF NOT EXISTS vehicle ON part TYPE string;
+DEFINE FIELD IF NOT EXISTS job ON part TYPE string;
+DEFINE FIELD IF NOT EXISTS part ON part TYPE string;
+-- As written ("8E0407505A / 8E0407506A"); oem_numbers holds each number for validation.
+DEFINE FIELD IF NOT EXISTS oem_text ON part TYPE string;
+DEFINE FIELD IF NOT EXISTS oem_numbers ON part TYPE array<string>;
+DEFINE FIELD IF NOT EXISTS fits ON part TYPE string;
+DEFINE FIELD IF NOT EXISTS label ON part TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS basis ON part TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS sources ON part TYPE array<object>;
+DEFINE FIELD IF NOT EXISTS sources[*].name ON part TYPE string;
+DEFINE FIELD IF NOT EXISTS sources[*].url ON part TYPE string;
+DEFINE FIELD IF NOT EXISTS image_url ON part TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS manual_url ON part TYPE option<string>;
+DEFINE INDEX IF NOT EXISTS part_guide ON part FIELDS guide;
+DEFINE TABLE IF NOT EXISTS part_file SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS sha256 ON part_file TYPE string;
+
+-- Cars the buyer saved from a review, as shown when saved. Never touched by research sync.
+DEFINE TABLE IF NOT EXISTS car SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS saved_at ON car TYPE string;
+DEFINE FIELD IF NOT EXISTS updated_at ON car TYPE string;
+DEFINE FIELD IF NOT EXISTS sample ON car TYPE bool;
+-- willhaben ad id; saving the same posting again updates its car.
+DEFINE FIELD IF NOT EXISTS posting_id ON car TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS url ON car TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS read_method ON car TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS read_at ON car TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS published ON car TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS posting_text ON car TYPE string;
+DEFINE FIELD IF NOT EXISTS reader ON car TYPE string;
+DEFINE FIELD IF NOT EXISTS title ON car TYPE string;
+DEFINE FIELD IF NOT EXISTS summary ON car TYPE string;
+DEFINE FIELD IF NOT EXISTS guide ON car TYPE option<record<guide>>;
+DEFINE FIELD IF NOT EXISTS guide_key ON car TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS match_reason ON car TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS year ON car TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS km ON car TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS ask_cents ON car TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS difference_cents ON car TYPE option<int>;
+-- Review sections exactly as the buyer page rendered them.
+DEFINE FIELD IF NOT EXISTS market ON car TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS price_note ON car TYPE string;
+DEFINE FIELD IF NOT EXISTS next ON car TYPE string;
+DEFINE FIELD IF NOT EXISTS checks ON car TYPE array<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS applies ON car TYPE array<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS applies_note ON car TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS seller_message ON car TYPE string;
+DEFINE INDEX IF NOT EXISTS car_posting ON car FIELDS posting_id;
+
+-- One row per posting field the reader reported, in reading order.
+DEFINE TABLE IF NOT EXISTS car_fact SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS car ON car_fact TYPE record<car>;
+DEFINE FIELD IF NOT EXISTS n ON car_fact TYPE int;
+DEFINE FIELD IF NOT EXISTS field ON car_fact TYPE string;
+DEFINE FIELD IF NOT EXISTS value ON car_fact TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS quote ON car_fact TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS label ON car_fact TYPE string;
+DEFINE INDEX IF NOT EXISTS car_fact_car ON car_fact FIELDS car;
+
+-- Parts-table rows the model judged to fit this car.
+DEFINE TABLE IF NOT EXISTS car_part SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS car ON car_part TYPE record<car>;
+DEFINE FIELD IF NOT EXISTS part ON car_part TYPE record<part>;
+DEFINE FIELD IF NOT EXISTS n ON car_part TYPE int;
+DEFINE FIELD IF NOT EXISTS why ON car_part TYPE string;
+DEFINE FIELD IF NOT EXISTS model ON car_part TYPE string;
+DEFINE INDEX IF NOT EXISTS car_part_car ON car_part FIELDS car;
+
+-- Playbook answers to "which part is this?" questions, validated against the parts table.
+DEFINE TABLE IF NOT EXISTS part_answer SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS car ON part_answer TYPE record<car>;
+DEFINE FIELD IF NOT EXISTS asked_at ON part_answer TYPE string;
+DEFINE FIELD IF NOT EXISTS question ON part_answer TYPE string;
+DEFINE FIELD IF NOT EXISTS model ON part_answer TYPE string;
+DEFINE FIELD IF NOT EXISTS answer ON part_answer TYPE object FLEXIBLE;
+DEFINE INDEX IF NOT EXISTS part_answer_car ON part_answer FIELDS car;

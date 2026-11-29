@@ -27,6 +27,8 @@ Every guide is stored twice, see the [schema](src/kb/schema.surql):
 
 - **Typed rows** that code reads directly: `guide` (make, model, generation, years, market snapshot date), `fact` (At a glance), `engine`, `price_band` (Golf Mk7's joint year × mileage table, or the separate year and mileage tables; p25, median, p75 and sample size), `reliability`, `fault`, `viewing_check`, `verdict` (walk away / deduct / ignore), `recall` and `cost`. Each row keeps its guide line and label. *Rejected* claims are stored but never offered as findings.
 - **Passages** (`chunk`) for questions: one per section, with a BM25 full-text index. With Nomic configured, `chunk_vec` holds their embeddings under an HNSW index, filled once in the background after startup, and search fuses BM25 and vector ranks (reciprocal rank fusion). Changing `EMBEDDING_MODEL` re-embeds.
+- **Parts table** (`part`): every `*.csv` in the research folder whose header has `model`, `fault_or_job`, `part`, `oem_number`, `oem_numbers_clean`, `fits` and `label` (today `parts_with_image_links.csv`). Each row links to a guide by its vehicle name (`VW Golf Mk7 (2012–2020)` → `vw-golf-mk7`), keeps its OEM numbers, fit notes, label, HTTPS sources, image and workshop-manual links, and gets a key derived from its content, so editing one row leaves cars that link to the others intact. Rows for vehicles without a guide (BMW 5er) are stored but not offered yet.
+- **Saved cars** (`car`, `car_fact`, `car_part`, `part_answer`): see below. Research sync never touches them.
 
 **Why hybrid rather than pasting the markdown into every prompt.** The guides total roughly 70k tokens, 4–11k each. Sending a whole guide with every posting makes each review slow on a self-hosted model and asks it to do table look-ups and arithmetic it is bad at. Instead the model does the language work (reading the posting, naming the generation, deciding which faults fit this engine and gearbox) on the 2–3k tokens of rows it needs. Prices, comparison groups and the visit verdict are computed in Rust from typed rows. Free questions use retrieved passages, and an answer is shown only if its quote is verbatim in a passage. Every claim on the page links to `/research/{guide}/{section}#L{line}`.
 
@@ -40,7 +42,16 @@ Every guide is stored twice, see the [schema](src/kb/schema.surql):
 4. **Price:** Rust picks the guide's comparison group for that year and mileage and applies the [visit rules](../src/lib.rs) to its published middle half of asking prices. Golf Mk7 uses its joint year × mileage table. Other guides use the registration-year row across all mileages, never an invented intersection. Medians are withheld below five cars.
 5. **Applies:** Inkling says which known faults and walk-away rows fit this car, and which the posting already addresses (with a quote, e.g. “Thermostat neu”). Viewing checks come from the guide; a background tip quotes the most relevant passage.
 
-That is three chat calls per review, plus one embedding and one chat call for the tip. Set `LLM_TIMEOUT_SECS` if your server needs more than 300 s per call. The parts follow-up searches the playbook. A failed configured provider is reported, never replaced by a guessed result.
+That is three chat calls per review, plus one embedding and one chat call for the tip. Set `LLM_TIMEOUT_SECS` if your server needs more than 300 s per call. A failed configured provider is reported, never replaced by a guessed result.
+
+### Saved cars and the parts assistant
+
+**Save this car** stores the review exactly as shown, without another model call: posting URL and ID, how and when it was read, the posting text, the guide match and reason, price group, known risks, checks and the German message in `car`, and every reader fact (value, quote, label) as a `car_fact` row. Saving the same willhaben posting again updates that car instead of adding a second one. Saved cars are listed on the start page; **Open** shows the stored review, **Delete** removes the car with its facts and parts work. Up to 16 recent reviews are kept in memory for saving; after a restart, review the link again before saving.
+
+The **Parts** panel works on a saved car and needs the chat model:
+
+- **Find known parts for this car**: the model gets the car's facts and the parts-table rows for its guide, and keeps the rows that fit this engine, gearbox, drive and year, with a one-line reason (`car_part`). Rows are shown with OEM numbers, fit notes, label, source links, the hotlinked image (sent without a referrer) and the workshop-manual link.
+- **Ask the parts assistant** ("front control arm, left"): a separate request in which the model works through the parts playbook for this car: what the VIN positions say, catalogue and group, candidate numbers, what decides the suffix, where the diagram is, how to confirm against the FIN, German questions for the seller and search queries filled with this car's real values. It has no web access. Code keeps a candidate only if that exact number is in the offered parts-table row, and drops search queries that still contain template placeholders. Answers are stored with the car (`part_answer`).
 
 ## Advanced tools (optional)
 
