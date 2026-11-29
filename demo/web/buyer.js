@@ -25,6 +25,13 @@ function badge(text, kind) {
   return s;
 }
 const cap = s => s ? s[0].toUpperCase() + s.slice(1) : s;
+// kind 'error' boxes the message in red and brings it into view; 'busy' adds a spinner; none is plain text.
+function say(node, text, kind) {
+  node.textContent = text;
+  node.classList.remove('notice', 'error', 'busy');
+  if (kind && text) node.classList.add('notice', kind);
+  if (kind === 'error' && text) node.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+}
 const eur = c => new Intl.NumberFormat('en-IE', {style: 'currency', currency: 'EUR', minimumFractionDigits: c % 100 ? 2 : 0, maximumFractionDigits: 2}).format(c / 100);
 const num = n => n.toLocaleString('en-IE');
 async function post(path, body, signal) {
@@ -65,7 +72,7 @@ function reset() {
   }
   el('report').hidden = true;
   el('start').hidden = false;
-  el('status').textContent = '';
+  say(el('status'), '');
   active = null;
   loadGarage();
   el('posting-url').focus();
@@ -81,14 +88,14 @@ async function review(input) {
   controller?.abort();
   controller = new AbortController();
   busy(true);
-  el('status').textContent = input.kind === 'sample' ? 'Preparing the example…' : 'Reading the posting with your chat model and matching it against the research. A self-hosted model can take a few minutes…';
+  say(el('status'), input.kind === 'sample' ? 'Preparing the example…' : 'Reading the posting with your chat model and matching it against the research. A self-hosted model can take a few minutes…', 'busy');
   try {
     const r = await post('/api/buyer/review', input, controller.signal);
     if (id !== run) return;
     show(r, id);
   } catch (e) {
     if (id === run) {
-      el('status').textContent = e.message;
+      say(el('status'), e.message, 'error');
       el('posting-url').focus();
     }
   } finally {
@@ -132,29 +139,29 @@ async function loadGarage() {
     el('garage-count').textContent = cars.length ? `${cars.length} car${cars.length === 1 ? '' : 's'}` : '';
     el('garage-box').classList.toggle('is-empty', !cars.length);
   } catch (e) {
-    el('garage-status').textContent = e.message;
+    say(el('garage-status'), e.message, 'error');
   }
 }
 async function openCar(key) {
   const id = ++run;
-  el('garage-status').textContent = 'Opening…';
+  say(el('garage-status'), 'Opening…', 'busy');
   try {
     const r = await request('GET', `/api/buyer/cars/${encodeURIComponent(key)}`);
     if (id !== run) return;
-    el('garage-status').textContent = '';
+    say(el('garage-status'), '');
     controller = new AbortController();
     show(r, id);
   } catch (e) {
-    el('garage-status').textContent = e.message;
+    say(el('garage-status'), e.message, 'error');
   }
 }
 async function deleteCar(key, title) {
   if (!confirm(`Delete the saved ${title}, its facts and parts answers?`)) return;
   try {
     await request('DELETE', `/api/buyer/cars/${encodeURIComponent(key)}`);
-    el('garage-status').textContent = 'Deleted.';
+    say(el('garage-status'), 'Deleted.');
   } catch (e) {
-    el('garage-status').textContent = e.message;
+    say(el('garage-status'), e.message, 'error');
   }
   loadGarage();
 }
@@ -163,11 +170,11 @@ function renderSave(r) {
   el('save').hidden = !live;
   el('save').disabled = false;
   el('save').textContent = r.saved ? 'Save again' : 'Save this car';
-  el('saved-note').textContent = !r.saved ? ' Not saved yet.' : ` Saved ${when(r.saved.updated_at)}.${live ? ' Saving again replaces it with this review.' : ''}`;
+  say(el('saved-note'), !r.saved ? ' Not saved yet.' : ` Saved ${when(r.saved.updated_at)}.${live ? ' Saving again replaces it with this review.' : ''}`);
 }
 async function saveCar(r) {
   el('save').disabled = true;
-  el('saved-note').textContent = ' Saving…';
+  say(el('saved-note'), 'Saving…', 'busy');
   try {
     const s = await post('/api/buyer/cars', {review: r.id});
     if (active !== r) return false;
@@ -177,7 +184,7 @@ async function saveCar(r) {
     renderParts(r);
     return true;
   } catch (e) {
-    el('saved-note').textContent = ' ' + e.message;
+    say(el('saved-note'), e.message, 'error');
     el('save').disabled = false;
     return false;
   }
@@ -198,7 +205,7 @@ function renderVin(r) {
     note.append(item('small', [v.source === 'buyer' ? 'Entered by you' : 'From the posting', d.maker || `maker code ${d.wmi}`, d.model_year && `model year ${d.model_year}`, `platform ${d.platform}`, `plant ${d.plant}`].filter(Boolean).join(' · ')));
     if (d.model_year && r.year && Math.abs(d.model_year - r.year) > 1) {
       const w = item('p', `The VIN says model year ${d.model_year}, the posting says first registration ${r.year}. Check the Typenschein before you go further.`);
-      w.className = 'warn';
+      w.className = 'notice error';
       note.append(w);
     }
   }
@@ -214,9 +221,8 @@ el('vin-form').onsubmit = async e => {
   e.preventDefault();
   const r = active, vin = el('vin').value.replace(/[\s-]/g, '').toUpperCase();
   if (vin && !/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)) {
-    const w = item('p', VIN_RULE);
-    w.className = 'warn';
-    el('vin-note').replaceChildren(w);
+    el('vin-note').replaceChildren(item('p', ''));
+    say(el('vin-note').firstChild, VIN_RULE, 'error');
     el('vin').focus();
     return;
   }
@@ -236,7 +242,8 @@ el('vin-form').onsubmit = async e => {
     el('vin-note').prepend(item('strong', vin ? 'VIN saved.' : 'VIN removed.'));
   } catch (e) {
     if (active !== r) return;
-    el('vin-note').replaceChildren(item('p', e.message));
+    el('vin-note').replaceChildren(item('p', ''));
+    say(el('vin-note').firstChild, e.message, 'error');
     el('vin-save').disabled = false;
   }
 };
@@ -354,7 +361,11 @@ function guideCard(g, open) {
   if (s.matches_car) box.append(item('small', `Manual vs. this car: ${s.matches_car}`));
   if (!job) box.append(listBlock('Special tools and parts named in the manual', s.tools));
   box.append(listBlock('Cautions and torque values', s.cautions));
-  if (!x.pages?.length) box.append(item('p', 'No matching procedure in this workshop manual. Try the manual link or the video search below.'));
+  if (!x.pages?.length) {
+    const none = item('p', 'No matching procedure in this workshop manual. Try the manual link or the video search below.');
+    none.className = 'notice error';
+    box.append(none);
+  }
   for (const p of x.pages || []) {
     const sec = item('section', '');
     sec.append(item('h4', p.title || p.path), item('small', p.path));
@@ -406,17 +417,17 @@ function renderParts(r) {
 }
 async function partsCall(path, body, waiting) {
   const r = active;
-  el('parts-status').textContent = waiting;
+  say(el('parts-status'), waiting, 'busy');
   el('fit-parts').disabled = true;
   for (const c of el('ask-part').elements) c.disabled = true;
   try {
     const s = await post(`/api/buyer/cars/${encodeURIComponent(r.saved.id)}${path}`, body);
     if (active !== r) return;
     adopt(r, s);
-    el('parts-status').textContent = '';
+    say(el('parts-status'), '');
     return true;
   } catch (e) {
-    if (active === r) el('parts-status').textContent = e.message;
+    if (active === r) say(el('parts-status'), e.message, 'error');
   } finally {
     if (active === r) renderParts(r);
   }
@@ -466,7 +477,7 @@ function render(r) {
   renderFacts(r);
   renderApplies(r);
   el('notes').replaceChildren(item('small', 'Owner-supplied research, not a workshop diagnosis. Open a source to see its exact section and line.'));
-  el('tip').textContent = '';
+  say(el('tip'), '');
   const src = el('posting-source');
   src.replaceChildren();
   if (r.posting) {
@@ -480,7 +491,7 @@ function render(r) {
   renderSave(r);
   renderVin(r);
   renderParts(r);
-  el('parts-status').textContent = '';
+  say(el('parts-status'), '');
 }
 function renderFacts(r) {
   el('facts').replaceChildren(...(r.facts || []).filter(f => f.label === 'sourced' || f.label === 'buyer').map(f =>
@@ -543,14 +554,19 @@ function updateNote() {
   draftChanged();
 }
 async function readTip(focus, out, id) {
-  out.textContent = active?.ai ? 'Finding a source-backed answer with your configured models…' : 'Reading the local research…';
+  say(out, active?.ai ? 'Finding a source-backed answer with your configured models…' : 'Reading the local research…', 'busy');
   try {
     const a = await post('/api/buyer/tip', {topic: focus, guide: active.guide, car: active.car}, controller.signal);
     if (id !== run) return;
+    say(out, '');
     out.replaceChildren(item('small', a.method || 'Research'), item('span', a.quote || a.reason));
     if (a.source) out.append(' ', cite(a.source));
   } catch (e) {
-    if (id === run) out.textContent = e.message;
+    // Boxed but not scrolled to: the tip loads while the buyer reads the top of the review.
+    if (id === run) {
+      say(out, e.message);
+      out.classList.add('notice', 'error');
+    }
   }
 }
 function startChecklist() {
