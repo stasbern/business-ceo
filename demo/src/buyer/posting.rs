@@ -133,9 +133,30 @@ fn flatten(v: &Value, key: &str, out: &mut Vec<String>) {
         _ => (),
     }
 }
+/// willhaben stores the Erstzulassung only as the attributes YEAR_MODEL and YEAR_MODEL_MONTH
+/// (its "Erstzulassung" search filter uses the same keys). The reader looks for an
+/// Erstzulassung and took these keys for one only some of the time, so it gets the label.
+fn first_registration(lines: &[String]) -> Option<String> {
+    let value = |key: &str| {
+        lines
+            .iter()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix(": "))
+            .and_then(|v| v.trim().parse::<u32>().ok())
+    };
+    let year = value("YEAR_MODEL").filter(|y| (1950..=2100).contains(y))?;
+    Some(
+        match value("YEAR_MODEL_MONTH").filter(|m| (1..=12).contains(m)) {
+            Some(month) => format!("Erstzulassung: {month:02}/{year}"),
+            None => format!("Erstzulassung: {year}"),
+        },
+    )
+}
 pub(super) fn content(posting: &Value, published: Option<&str>) -> Content {
     let mut lines = vec![];
     flatten(posting, "posting", &mut lines);
+    if let Some(line) = first_registration(&lines) {
+        lines.insert(0, line);
+    }
     let mut seen = BTreeSet::new();
     let mut text = String::new();
     for line in lines.into_iter().filter(|l| seen.insert(l.clone())) {
@@ -422,6 +443,38 @@ mod tests {
             .is_err()
         );
     }
+    #[test]
+    fn willhaben_registration_attributes_become_an_erstzulassung_line() {
+        use serde_json::json;
+        let attrs = |pairs: &[(&str, &str)]| {
+            json!({"attributes": {"attribute": pairs.iter()
+                .map(|(n, v)| json!({"name": n, "values": [v]})).collect::<Vec<_>>()}})
+        };
+        let text = |pairs: &[(&str, &str)]| content(&attrs(pairs), None).text;
+        let both = text(&[
+            ("MILEAGE", "149492"),
+            ("YEAR_MODEL", "2017"),
+            ("YEAR_MODEL_MONTH", "10"),
+        ]);
+        assert!(both.starts_with("Erstzulassung: 10/2017\n"), "{both}");
+        assert!(
+            both.contains("YEAR_MODEL: 2017\nYEAR_MODEL_MONTH: 10"),
+            "the raw attributes stay"
+        );
+        assert!(text(&[("YEAR_MODEL", "2017")]).starts_with("Erstzulassung: 2017\n"));
+        assert!(
+            text(&[("YEAR_MODEL", "2017"), ("YEAR_MODEL_MONTH", "13")])
+                .starts_with("Erstzulassung: 2017\n")
+        );
+        for none in [
+            &[("YEAR_MODEL_MONTH", "10")][..],
+            &[("YEAR_MODEL", "17")][..],
+            &[("MILEAGE", "1")][..],
+        ] {
+            assert!(!text(none).contains("Erstzulassung"), "{none:?}");
+        }
+    }
+
     #[tokio::test]
     async fn cache_expiry_rate_and_block_gates_precede_transport() {
         let link = Link::parse(LINK).unwrap();
