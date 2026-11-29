@@ -320,6 +320,23 @@ function answerCard(a, open) {
     box.append(ul);
   } else box.append(item('p', 'No number for this part in the parts table. Use the search queries and diagram source below.'));
   if (x.rejected) box.append(item('small', `${x.rejected} number(s) the model offered are not in the parts table and are not shown.`));
+  if (x.catalog_candidates?.length) {
+    const d = item('div', ''), ul = item('ul', '');
+    for (const c of x.catalog_candidates) {
+      const li = item('li', `${c.oem} — ${c.product}${c.note ? ' — ' + c.note : ''}`);
+      li.append(item('small', `Catalog variant ${c.vehicle_id}: ${c.vehicle}`));
+      ul.append(li);
+    }
+    d.append(item('strong', 'From the parts catalog, not in the parts table'), item('small', 'Unofficial TecDoc-style reference data for the variant shown. The catalog links revisions and related engines to one variant: confirm against the FIN before ordering.'), ul);
+    box.append(d);
+  }
+  if (x.catalog_rejected) box.append(item('small', `${x.catalog_rejected} catalog number(s) were not in that variant's catalog list and are not shown.`));
+  if (x.catalog) {
+    const d = item('details', '');
+    d.append(item('summary', `Parts catalog: ${x.catalog.lookups?.length || 0} lookup(s), ${x.catalog.new_requests} new request(s), ${x.catalog.left_this_month} left this month`));
+    if (x.catalog.lookups?.length) d.append(listBlock('Looked up', x.catalog.lookups));
+    box.append(d);
+  }
   const web = x.web, link = (url, text) => /^https?:\/\//.test(url) ? ext(url, text) : item('span', text);
   if (x.web_candidates?.length) {
     const d = item('div', ''), ul = item('ul', '');

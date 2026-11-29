@@ -2,6 +2,7 @@ mod ai;
 mod buyer;
 #[cfg(feature = "saved-cars")]
 mod cars;
+mod catalog;
 mod kb;
 mod manual;
 mod market_examples;
@@ -581,7 +582,19 @@ fn configure_models(check_only: bool) -> Result<(Chat, Option<Encoder>)> {
             |w| w.describe()
         )
     );
-    let agents = Arc::new(Agents::new(&provider, &name, &mode)?.with_web(web));
+    let catalog = catalog::Catalog::configured()?;
+    eprintln!(
+        "{}",
+        catalog.as_ref().map_or_else(
+            || "Parts catalog: off (set RAPIDAPI_KEY to let the parts agent use Auto Parts Catalog).".to_owned(),
+            |c| format!("{} {} requests left this month.", c.describe(), c.left())
+        )
+    );
+    let agents = Arc::new(
+        Agents::new(&provider, &name, &mode)?
+            .with_web(web)
+            .with_catalog(catalog),
+    );
     let encoder = if let Some(model) = setting("EMBEDDING_MODEL") {
         let endpoint = setting("EMBEDDING_BASE_URL").unwrap_or_else(|| url.clone());
         let emb_key = setting("EMBEDDING_API_KEY")

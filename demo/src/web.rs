@@ -25,8 +25,6 @@ const BRAVE: &str = "https://api.search.brave.com/res/v1/web/search";
 const BLOCKED: [&str; 1] = ["willhaben.at"];
 pub const MAX_SEARCHES: usize = 4;
 pub const MAX_PAGES: usize = 6;
-/// Model calls per question: every search and page plus the answer, with room to spare.
-pub const MAX_TURNS: usize = MAX_SEARCHES + MAX_PAGES + 4;
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_TEXT: usize = 300_000;
 const EXCERPT: usize = 12_000;
