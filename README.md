@@ -1,56 +1,182 @@
 # Car Buying Agent · Austria
 
-**Start here: [try the buyer UI](demo/README.md#a-two-minute-user-test).** Run **Run buyer review**, open **http://127.0.0.1:8765/** and select **Review the example Golf**. Get the price in context, a message for the seller and up to three checks. No worksheet to fill in. The old workbench is behind **Advanced tools**.
+A local web app that helps a private buyer in Austria decide whether a used car is worth a viewing, what to check and ask, and what it will need once bought. Paste a **willhaben** car link and get a sourced review. Then save the car and get help with parts, repairs and its first service, judged against the tools you own.
 
-**Track the work:** the [checkpoint roadmap](ROADMAP.md) lists what's verified, what's next, and a buyer-facing test for each milestone.
+It runs on your own machine (`http://127.0.0.1:8765`) as a single Rust program with an embedded database. The language model reads and judges; Rust checks every quoted fact and part number and does all the price arithmetic.
 
-**Checkpoint 11 — [the chat model reads the posting; the research is a knowledge base](demo/README.md#the-research-knowledge-base).** All research guides in `docs/research` are loaded into an embedded SurrealDB (`data/kb.db`, no server) as typed rows (price bands, known faults, checks, walk-away rows, recalls, costs) plus BM25 + Nomic-vector passages. A linked posting is read once and Inkling fills every field it can quote (Erstzulassung, km, price, engine, Vorbesitzer, Pickerl, service, unfallfrei, FIN, damage, equipment…); Rust keeps only values its quote supports. Inkling then picks the guide and the known faults that fit the car; code does all prices. The regex extractors and the demo notes (`guide.json`) are gone.
+> **Status:** a working prototype built in checkpoints ([roadmap](ROADMAP.md), [history](CHECKPOINTS.md)). Prices are *asking* prices from dated buying guides, not sale prices. Parts data is unofficial. Nothing here is legal or mechanical advice.
 
-**Checkpoint 10 — [posting link → sourced review → unsigned ÖAMTC PDF](demo/README.md#one-posting-to-an-unsigned-draft).** Enter just the willhaben car link. The specified willhaben MCP reads that one ad; if the tool is not installed, the app uses a direct HTTPS GET. The buyer never has to copy the description. Twelve additional Audi, BMW and Golf guides provide their own market rows and viewing checks. The draft button obtains the blank from ÖAMTC; no template upload, seller contact or signature.
+## What it does
 
-**Checkpoint 07 — [negotiation worksheet](demo/README.md#try-the-negotiation-worksheet):** use saved observations, dated asks and repair estimates to calculate and explain an offer range or a walk-away decision. Budgets stay separate from the comparable-car median. [Check Inkling + Nomic](demo/README.md#verify-the-live-model), then ask for a cited answer from the guide saved for a particular car; neither model calculates prices.
+**Review a posting** (the entry page)
+- Paste one willhaben car link. The posting is read once, by one request (or through the pinned willhaben MCP server), with no search or crawling.
+- The chat model fills in every fact it can quote: first registration, km, price, engine, owners, Pickerl, service history, VIN and more. Rust keeps a value only if its quote is in the posting and supports it.
+- The car is matched to a **buying guide** (VW Golf Mk5–Mk8, Audi A4 B7–B9 and A6 C6–C8, BMW 3 Series E90/F30/G20). You get:
+  - the asking price against the guide's market band for that year and mileage;
+  - known faults and walk-away findings that apply to this engine and year;
+  - viewing checks to take to the car;
+  - a German message for the seller (nothing is sent);
+  - a downloadable viewing note.
+- An illustrative **example Golf** works without any model.
 
-**Checkpoint 06 — [try a complete viewing](demo/README.md#try-a-complete-viewing):** get model-specific checks, save the reviewed preview without a second model call, take the checklist to a viewing, and download a mechanic handoff. Use the fictional Golf to test the entire saved inspection without an available model. Real guide evidence and fictional prices remain separately labeled.
+**Saved cars** (stored locally with their VIN, answers and guides)
+- **VIN decode:** maker, model year, platform and plant, used by the parts and repair features.
+- **Parts:**
+  - **Find known parts** filters the owner's parts table to this car. You can see which rows were left out, for example parts for other engines.
+  - **Ask the parts assistant** ("front control arm, left") works through a parts playbook for this car.
+  - Part numbers are shown only when they come from the parts table, the **parts catalogue** (Auto Parts Catalog on RapidAPI, TecDoc-style), or a **web page** the assistant actually read. A number the model can't back with one of those is dropped.
+- **Repair guides:** step-by-step from the factory workshop manual (LEMON Manuals / CHARM), with figures, special tools, torque values and a how-to video search.
+  - Each guide says **home job with your tools**, **home job if you get a few tools**, or **workshop job**.
+  - One guide per topic. **Search again** replaces it; **Check again with my tools** re-asks only the verdict.
+- **First service:** one box per job for a newly bought car, showing only the jobs that fit the car's fuel and gearbox.
+  - **Checks** you answer by looking (brakes, tyres, battery, fluids, air filter…), with how-to-check guidance and limits.
+  - **Service-book items** decided by when they were last done (oil, filters, brake fluid, timing belt, gearbox oil…). Due is worked out against the car's mileage.
+  - Anything to do links its parts, a video and the manual steps. A summary lists all to-dos and their parts.
+- **Unsigned purchase draft:** fills the ÖAMTC private-sale contract in your browser. Private details never leave the tab.
 
-**Checkpoint 05 — [worth a visit?](demo/README.md#try-the-frozen-visit-verdicts):** choose a fictional listing in the workbench to see its daily-mode verdict, reason and dated comparable asking prices. Thin samples produce no price position. No AI or marketplace request is made by this panel.
+**Your tools** (entry page)
+- Three kits to tick: basic (ten common tools, the car's jack and wheel brace, axle stands), advanced home mechanic, and garage.
+- Add your own tools to any kit, or add them **from a photo** recognised by a vision model.
+- Repair guides use the toolkit for their home-or-workshop verdict.
 
-**Checkpoint 04 — [this car vs. general advice](demo/README.md):** listing previews now include German follow-up questions derived from gaps in the extraction. The separate viewing checklist can be read directly; using AI to find a quote in it is optional.
+**Advanced tools** (`/workbench`): developer and test pages: model checks, research questions, listing extraction, worksheets.
 
-**Checkpoint 03 — [save and resume a viewing](demo/README.md#save-and-resume-an-inspection):** an optional embedded database keeps the visit decision and each inspection answer. Reopening a car reads the saved record, not the model or a marketplace. The ordinary preview task still works without the native database dependency.
+## How it works
 
-**Checkpoint 02 — try it with your own model:** the [live AI demo](demo/README.md) serves a browser page from Rust. One Rig agent extracts quoted facts from pasted listings; another selects a cited answer from a small local guide. Start with **[setup for Inkling 2 Mini](demo/README.md#run-on-the-inkling-machine)**. The live path never substitutes the fictional checkpoint-01 results. The two crates have separate lockfiles so the original rules tests remain dependency-free.
+```text
+Browser (127.0.0.1 only)
+   │
+   ▼
+car-agent-live  (Rust · axum · Rig)
+   ├─ Chat model ........ any OpenAI-compatible server (DeepSeek, a local llama.cpp/oMLX model…)
+   ├─ Embedding model ... optional; vector search over the research (e.g. bge-m3 on oMLX)
+   ├─ Vision model ...... optional; toolkit photos (e.g. deepseek-flash)
+   ├─ Knowledge base .... embedded SurrealDB (RocksDB) in data/kb.db, built from docs/research
+   │                      guides, passages (BM25 + vectors), parts table, saved cars, toolkit
+   └─ Outside, on demand:
+        willhaben (one posting) · Auto Parts Catalog (RapidAPI) · Brave Search + guarded page reads
+        LEMON Manuals / CHARM (workshop manuals) · ÖAMTC (contract blank)
+```
 
-**Checkpoint 01 — should this car get a visit?** A small, offline Rust library exercises the first pricing and routing rules from the [requirements](Car_Buying_Agent_Austria_Requirements_for_Steps_0_to_2.md). It is not yet a buyer-facing application. No network, model server, database, credentials, or seller data are needed to build, test, or run this checkpoint.
+Design rules that run through the code:
+- **The model reads, code decides.** Every extracted fact needs a verbatim quote. Every part number must exist in its source: the parts table, the catalogue response for that exact car variant, or the text of a page that was read. Prices and verdict rules are plain Rust.
+- **No guessing.** A missing fact stays unknown. A failed model or provider is reported, never replaced by a made-up answer.
+- **Few requests.** Postings are read once. Catalogue responses are cached for good. Manual pages are cached for 30 days. Model answers are stored with the car.
 
-## Reproduce the checkpoint
+## Quick start
 
-Use a Rust toolchain supporting edition 2024, Cargo, and a working native linker. On Windows with the MSVC Rust target, install the Visual Studio C++ Build Tools and Windows SDK if the linker is missing. The formatting and lint checks also use rustfmt and Clippy.
+**Prerequisites**
+- Rust 1.97.1 or newer (edition 2024) and Cargo.
+- A C/C++ toolchain with clang/libclang, for the embedded RocksDB: Xcode Command Line Tools on macOS, `build-essential` and `clang` on Linux, or Visual Studio C++ Build Tools with the Clang component on Windows.
+- Optional: Node 22+, for the willhaben MCP server and the PDF draft tests.
 
-| Purpose | Command from the repository root |
+**1. Configure.** From the repository root:
+
+```bash
+cp -n demo/local.env.template .env
+```
+
+Edit `.env` and set at least the chat model:
+
+```dotenv
+LLM_BASE_URL=https://api.deepseek.com/v1   # or your local server, e.g. http://127.0.0.1:8000/v1
+BASE_MODEL=deepseek-chat                   # the exact id from GET /v1/models
+LLM_API_KEY=sk-...                         # blank for a local server without a key
+```
+
+**2. Run.** From the repository root:
+
+```bash
+cargo run --locked --manifest-path demo/Cargo.toml
+```
+
+**3. Open** http://127.0.0.1:8765. Try **Review the example Golf**, which needs no model, then paste a willhaben car link.
+
+In VS Code, **Tasks: Run Task → Run local AI workbench** does the same.
+
+On the first start, the research guides in `docs/research` are imported into `data/kb.db`. With an embedding model, the passages are embedded in the background; search uses keywords until that finishes. To rebuild everything, stop the app and delete `data/kb.db`.
+
+## Configuration
+
+All settings go in `.env` at the repository root. It is git-ignored, and exported shell variables take precedence over it. The [template](demo/local.env.template) documents every setting; the main ones:
+
+| Setting | What it does |
 | --- | --- |
-| Run all unit and snapshot tests | `cargo test --locked --offline --all-targets` |
-| Run the three cases as a demo | `cargo run --locked --offline --example checkpoint` |
-| Check formatting | `cargo fmt --all -- --check` |
-| Check for warnings | `cargo clippy --locked --offline --all-targets -- -D warnings` |
+| `LLM_BASE_URL`, `BASE_MODEL`, `LLM_API_KEY` | The chat model (OpenAI-compatible `/v1` endpoint and exact model id). Required for anything beyond the example. |
+| `LLM_DIALECT` | Request format: blank or `llamacpp` (works with most OpenAI-compatible servers, including oMLX), `deepseek`, or `openai`. |
+| `LLM_TIMEOUT_SECS`, `LLM_MAX_TOKENS`, `LLM_TEMPERATURE`, `LLM_REASONING_EFFORT` | Time and output budget per request. Reasoning models need a generous `LLM_MAX_TOKENS` (default 16384). |
+| `EMBEDDING_MODEL`, `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`, `EMBEDDING_*_TEMPLATE` | Optional vector search over the research. Blank means keyword search only. Changing the model re-embeds on the next start. Use the templates the model expects (bge-m3: `{text}` and `{title}: {text}`; Nomic: `search_query: …` and `search_document: …`). |
+| `VISION_MODEL`, `VISION_BASE_URL`, `VISION_API_KEY` | Optional toolkit photo recognition (e.g. `deepseek-flash`). Base URL and key default to the chat model's. |
+| `RAPIDAPI_KEY`, `CATALOG_COUNTRY_ID`, `CATALOG_RESERVE` | Optional parts catalogue ([Auto Parts Catalog](https://rapidapi.com/makingdatameaningful/api/auto-parts-catalog); the free plan allows 100 requests a month). Cached in `data/catalog-cache`. Requests stop when RapidAPI reports `CATALOG_RESERVE` (default 5) left. |
+| `BRAVE_API_KEY` | Optional web search for the parts assistant ([Brave Search API](https://brave.com/search/api/)). |
+| `WILLHABEN_MCP_NODE`, `WILLHABEN_MCP_SCRIPT` | Optional: read postings through the pinned willhaben MCP server (install with **Install pinned willhaben MCP**) instead of one direct HTTPS request. |
+| `DEMO_PORT`, `KB_DB`, `BUYER_RESEARCH_DIR` | Port (8765), database location (`data/kb.db`), research folder (`docs/research`). |
 
-In VS Code, **Tasks: Run Test Task** runs the same offline tests. [CI](.github/workflows/ci.yml) additionally runs the workbench suites (default and `saved-cars`) and the PDF draft tests on every push.
+The startup log says which of these are on. To test the chat and embedding models without starting the app:
 
-The [frozen inputs](fixtures/step1.rs) are **fictional**, written for these tests, not scraped or approved market evidence. The German text, prices, snapshot date, and peer IDs live together. The demo reads the hand-annotated inputs; it does not pretend to extract facts from prose.
+```bash
+cargo run --locked --manifest-path demo/Cargo.toml -- --check-models
+```
 
-| Synthetic listing | Comparable asking prices | Expected daily result |
-| --- | ---: | --- |
-| Golf, Wien | 5 | **Yes** — within the sample range. |
-| Alfa 147, Graz | 3 | **Maybe** — too few comparables, even though its ask exceeds all three. No price position. |
-| MX-5, Linz | 5 | **No** — above every comparable without an explanation in the listing. |
+## Privacy and what leaves your machine
 
-## What the tests establish
+- The app listens on **127.0.0.1 only** and refuses requests addressed to any other host name.
+- `.env` (your keys) and `data/` (database, caches, installed tools) are git-ignored.
+- What is sent out, and only when you use the feature:
 
-- **A-3 / D7:** a daily run cannot invoke the supplied mod-scoring node. A mod run invokes it once on the same listing. The five evidence-backed scores do not exist yet.
-- **S1-3a / AT-3 (rule level):** zero to four peers cannot establish a price position. At five, the observed minimum and maximum are inclusive. These are **asking prices, not sale prices** (S1-3b). No Step 2 valuation is calculated.
-- **S1-7 / A-4:** an evidenced walk-away or unexplained premium wins over missing information; otherwise, missing key facts or a small sample return *maybe*. Missing prices are not treated as zero. Rules use integer euro cents and are independent of sample order.
+| Feature | Sent to |
+| --- | --- |
+| Reading a posting | willhaben: one request for that posting |
+| Anything the model reads | your chat model provider: posting text, research passages, car facts, manual pages, your tool list |
+| Toolkit photo | the vision model, once; not stored |
+| Parts catalogue | RapidAPI: make, model and part words. Never the VIN. |
+| Web search | Brave: search words, never the VIN. Pages are read only from search results or links on pages already read, never from local or private addresses, and willhaben is excluded. |
+| Repair guides | LEMON Manuals / CHARM: manual pages |
+| Purchase draft | ÖAMTC: the public contract blank is downloaded; your entries stay in the browser |
 
-The [screening function](src/lib.rs) expects one price per distinct peer, excluding the subject. The buyer review applies the same rules through `screen_comparables` to a guide's published group size and middle-half range. It accepts explicit evidence signals; selecting live comparable tiers and cross-site deduplication are **not implemented**. Seller questions are now drafted separately in the [live demo](demo/src/seller.rs). The [snapshot tests](tests/checkpoint.rs) exercise the rules, not the full AT-1–AT-12 suite.
+## Testing
 
-## Next checkpoint
+| What | Command (from the repository root) |
+| --- | --- |
+| App tests (default build) | `cargo test --locked --manifest-path demo/Cargo.toml` |
+| App tests incl. the workbench's saved inspections | `cargo test --locked --manifest-path demo/Cargo.toml --features saved-cars` |
+| Lint and format | `cargo clippy --locked --manifest-path demo/Cargo.toml --all-targets --features saved-cars -- -D warnings` and `cargo fmt --manifest-path demo/Cargo.toml -- --check` |
+| PDF draft (Node 22+) | `node --test demo/tests/purchase-draft.cjs` |
+| Pricing-rules crate (offline) | `cargo test --locked --offline --all-targets` |
+| Live model check | `cargo run --locked --manifest-path demo/Cargo.toml -- --check-models` |
 
-Next: ingest the owner's forthcoming comparison data and show the matched rows, dates and exclusions. No new marketplace collection is planned. See the [roadmap](ROADMAP.md).
+The app tests use local mock servers for the chat model, embeddings, catalogue, search and manual sites, so they need no keys or network. [CI](.github/workflows/ci.yml) runs the rules crate, both app builds and the PDF tests on every push. The live probes in `demo/tests/live_inkling.rs` are opt-in; see the [demo README](demo/README.md#verify-the-live-model).
+
+## Project layout
+
+```text
+.
+├── README.md                 this file
+├── ROADMAP.md                checkpoints and how each was verified
+├── CHECKPOINTS.md            checkpoint history and the offline rules crate
+├── Car_Buying_Agent_Austria_Requirements_for_Steps_0_to_2.md   requirements
+├── src/, tests/, fixtures/   pricing and routing rules crate (offline, dependency-free)
+├── docs/
+│   └── research/             buying guides, parts playbook, parts table (CSV): the knowledge base source
+├── demo/                     the app (crate car-agent-live)
+│   ├── src/
+│   │   ├── main.rs           server, settings, workbench routes
+│   │   ├── ai.rs             chat agents, prompts and the checks on their answers
+│   │   ├── kb/               knowledge base: import, search, saved cars (schema.surql)
+│   │   ├── buyer/            buyer page: review, saved cars, parts, repairs, service, toolkit
+│   │   ├── catalog.rs        Auto Parts Catalog client and tools
+│   │   ├── web.rs            web search and guarded page reads
+│   │   ├── manual.rs         workshop-manual reader
+│   │   └── vin.rs            VIN decode
+│   ├── web/                  buyer and workbench pages (HTML, CSS, JS)
+│   ├── tests/                restart, live and PDF tests
+│   └── local.env.template    settings template
+└── data/                     created at run time (git-ignored): kb.db, catalog-cache, tools
+```
+
+## More documentation
+
+- [demo/README.md](demo/README.md): walkthroughs for testers: the two-minute test, posting to draft, the knowledge base, saved cars and parts, live-model checks, troubleshooting.
+- [ROADMAP.md](ROADMAP.md): what each checkpoint delivered and how it was verified.
+- [Requirements](Car_Buying_Agent_Austria_Requirements_for_Steps_0_to_2.md): the original requirements for steps 0–2.
+- [CHECKPOINTS.md](CHECKPOINTS.md): the checkpoint history and the offline rules crate.
