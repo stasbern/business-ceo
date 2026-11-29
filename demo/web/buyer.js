@@ -192,7 +192,7 @@ async function saveCar(r) {
 el('save').onclick = () => saveCar(active);
 // What a saved car's answer replaces in the page's copy of the review.
 function adopt(r, s) {
-  for (const k of ['saved', 'known_parts', 'part_answers', 'repair_guides', 'manual', 'parts', 'vin', 'facts']) r[k] = s[k];
+  for (const k of ['saved', 'known_parts', 'part_answers', 'repair_guides', 'manual', 'parts', 'vin', 'facts', 'service']) r[k] = s[k];
 }
 const VIN_RULE = 'A VIN has 17 letters and digits, never I, O or Q. It is field E on the Zulassungsschein and under the windscreen.';
 function renderVin(r) {
@@ -494,6 +494,152 @@ function renderParts(r) {
     return card;
   }));
   el('repair-guides').replaceChildren(...guides.map((g, i) => guideCard(g, i === 0)));
+  renderService(r);
+}
+// First service: one box per task. Checks are answered by looking, interval tasks by when
+// they were last done; a task to do links its parts, a how-to video and the manual guide.
+const SERVICE_STATE = {
+  open: ['Not checked', ''],
+  done: ['Done ✓', 'ok'],
+  todo: ['To do', 'workshop'],
+  workshop: ['Workshop check', 'maybe'],
+  find_out: ['Find out first', 'maybe'],
+  na: ['Not applicable', ''],
+};
+const openTasks = new Set();
+function partNumbers(a) {
+  const x = a?.answer || {};
+  return [
+    ...(x.candidates || []).map(c => `${c.oem}${c.part?.part ? ' (' + c.part.part + ')' : ''}`),
+    ...(x.catalog_candidates || []).map(c => `${c.oem} (${c.product}, catalogue)`),
+    ...(x.web_candidates || []).map(c => `${c.oem} (web)`),
+  ];
+}
+function guideFor(r, topic) {
+  return (r.repair_guides || []).slice().reverse().find(g => topicKey(g.topic) === topicKey(topic));
+}
+function jobOf(g) {
+  const s = g?.guide?.summary || {}, fb = s.for_buyer;
+  if (fb && FOR_YOU[fb.verdict]) return FOR_YOU[fb.verdict];
+  return JOB[s.difficulty] ? [JOB[s.difficulty][0], s.difficulty] : null;
+}
+async function serviceCall(body, waiting) {
+  const r = active;
+  say(el('service-status'), waiting, 'busy');
+  try {
+    const s = await post(`/api/buyer/cars/${encodeURIComponent(r.saved.id)}/service`, body);
+    if (active !== r) return;
+    adopt(r, s);
+    say(el('service-status'), '');
+  } catch (e) {
+    if (active === r) say(el('service-status'), e.message, 'error');
+  } finally {
+    if (active === r) renderParts(r);
+  }
+}
+function serviceTask(r, t) {
+  const [label, kind] = SERVICE_STATE[t.state] || SERVICE_STATE.open;
+  const box = fold('svc-task', openTasks.has(t.id), item('span', t.title), badge(label, kind));
+  box.ontoggle = () => box.open ? openTasks.add(t.id) : openTasks.delete(t.id);
+  if (t.note) {
+    const n = item('p', t.note);
+    n.className = `svc-note ${t.state}`;
+    box.append(n);
+  }
+  box.append(listBlock(t.kind === 'check' ? 'How to check' : 'When it is due', t.how));
+  const ready = !!r.saved;
+  const answer = (status, extra = {}) => serviceCall({task: t.id, status, ...extra}, `Saving “${t.title}”…`);
+  const row = item('div', '');
+  row.className = 'svc-answer';
+  const pick = (text, status, cls = 'secondary') => {
+    const b = btn(text, () => answer(status));
+    b.className = `${cls}${t.answer?.status === status ? ' chosen' : ''}`;
+    b.disabled = !ready;
+    return b;
+  };
+  if (t.kind === 'check') {
+    row.append(pick('Good', 'good'), pick('Needs work', 'needs'), pick('Not sure', 'unsure'), pick('Not applicable', 'na'));
+  } else {
+    const km = document.createElement('input'), date = document.createElement('input');
+    km.type = 'number'; km.min = '0'; km.max = '2000000'; km.placeholder = 'km'; km.value = t.answer?.km ?? '';
+    km.setAttribute('aria-label', `${t.title}: last done at km`);
+    date.type = 'month'; date.value = t.answer?.date || '';
+    date.setAttribute('aria-label', `${t.title}: last done in month`);
+    const save = btn('Save when it was done', () => answer('done', {km: km.value ? Number(km.value) : null, date: date.value || null}));
+    save.disabled = !ready;
+    const when = item('div', '');
+    when.className = 'svc-when';
+    when.append(item('span', 'Last done at'), km, item('span', 'km, in'), date, save);
+    row.append(when, pick("Don't know", 'unknown'), pick('Never done', 'never'), pick('Not applicable', 'na'));
+  }
+  if (t.answer) {
+    const clear = btn('Clear answer', () => answer('clear'));
+    clear.className = 'link';
+    row.append(clear);
+  }
+  box.append(row);
+  if (t.state === 'todo' || t.state === 'workshop' || t.state === 'find_out') {
+    const need = item('div', '');
+    need.className = 'svc-need';
+    need.append(item('strong', 'What you need'));
+    if (t.parts) {
+      const a = (r.part_answers || []).slice().reverse().find(x => topicKey(x.question) === topicKey(t.parts));
+      const nums = partNumbers(a);
+      if (a) need.append(item('p', nums.length ? `Parts: ${nums.join(' · ')}` : 'Parts: no confirmed number yet; see the parts answer below for what decides it.'));
+      else if (r.ai) {
+        const b = btn('Find the parts', () => partsCall('/parts/ask', {question: t.parts}, `Looking up the parts for “${t.title}”…`));
+        b.className = 'secondary';
+        b.disabled = !ready;
+        need.append(b);
+      }
+    }
+    const links = item('p', '');
+    links.className = 'links';
+    links.append(ext(videos(r, t.video), 'How-to videos'));
+    if (t.manual && r.manual) {
+      const g = guideFor(r, t.manual), job = jobOf(g);
+      if (g) {
+        links.append(' ', btn('Open the step-by-step guide', () => {
+          const card = [...document.querySelectorAll('#repair-guides > details')].find(d => topicKey(d.querySelector('summary').firstChild.textContent) === topicKey(cap(g.topic)));
+          if (card) { card.open = true; card.scrollIntoView({behavior: 'smooth', block: 'start'}); }
+        }));
+        if (job) links.append(' ', badge(job[0], job[1]));
+      } else if (r.ai && ready) {
+        links.append(' ', btn('Step-by-step from the workshop manual', () => repairCall(t.manual)));
+      }
+    }
+    need.append(links);
+    box.append(need);
+  }
+  return box;
+}
+function renderService(r) {
+  const sv = r.service, box = el('service-tasks');
+  if (!r.saved || !sv) {
+    el('service-intro').textContent = 'Save this car to plan its first service: what to check, what is due, and the parts and guides for each job.';
+    el('service-summary').replaceChildren();
+    box.replaceChildren();
+    return;
+  }
+  el('service-intro').textContent = 'One box per job. Check what you can see; for the rest, enter when it was last done from the service book. Anything to do gets its parts, a how-to video and the manual steps.';
+  const tasks = sv.tasks, count = s => tasks.filter(t => t.state === s).length;
+  const answered = tasks.filter(t => t.state !== 'open').length, todo = tasks.filter(t => t.state === 'todo');
+  const sum = item('div', '');
+  sum.className = 'svc-summary';
+  sum.append(item('strong', `${answered} of ${tasks.length} answered · ${todo.length} to do · ${count('workshop')} for a workshop look · ${count('find_out')} to find out`));
+  if (todo.length) {
+    const ul = item('ul', '');
+    for (const t of todo) {
+      const a = t.parts && (r.part_answers || []).slice().reverse().find(x => topicKey(x.question) === topicKey(t.parts));
+      const nums = partNumbers(a), job = t.manual && jobOf(guideFor(r, t.manual));
+      const li = item('li', `${t.title}${nums.length ? ': ' + nums.join(' · ') : t.parts ? ': parts not looked up yet' : ''}`);
+      if (job) li.append(' ', badge(job[0], job[1]));
+      ul.append(li);
+    }
+    sum.append(item('p', 'Your to-do and parts list:'), ul);
+  }
+  el('service-summary').replaceChildren(sum);
+  box.replaceChildren(...tasks.map(t => serviceTask(r, t)));
 }
 async function partsCall(path, body, waiting) {
   const r = active;

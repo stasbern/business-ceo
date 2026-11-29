@@ -12,6 +12,8 @@ pub struct StoredCar {
     pub parts: Vec<Value>,
     pub answers: Vec<Value>,
     pub guides: Vec<Value>,
+    /// Service answers by task id (an empty object when none).
+    pub service: Value,
 }
 
 /// Topics that differ only in case, spacing or trailing punctuation are the same guide.
@@ -143,7 +145,8 @@ impl Kb {
                  SELECT n, why, model, record::id(part) AS key, part.* AS row FROM car_part
                      WHERE car = $car ORDER BY n;
                  SELECT asked_at, question, model, answer FROM part_answer WHERE car = $car ORDER BY asked_at;
-                 SELECT asked_at, topic, model, guide FROM repair_guide WHERE car = $car ORDER BY asked_at;",
+                 SELECT asked_at, topic, model, guide FROM repair_guide WHERE car = $car ORDER BY asked_at;
+                 SELECT VALUE answers FROM type::record('car_service', $k);",
             )
             .bind(("k", key.to_owned()))
             .await?;
@@ -159,6 +162,12 @@ impl Kb {
             parts: parts.into_iter().filter(|p| p["row"].is_object()).collect(),
             answers: res.take(4)?,
             guides: res.take(5)?,
+            service: res
+                .take::<Vec<Value>>(6)?
+                .into_iter()
+                .next()
+                .filter(Value::is_object)
+                .unwrap_or_else(|| serde_json::json!({})),
         }))
     }
 
@@ -172,11 +181,13 @@ impl Kb {
                  DELETE car_part WHERE car = $car;
                  DELETE part_answer WHERE car = $car;
                  DELETE repair_guide WHERE car = $car;
+                 DELETE type::record('car_service', $k);
                  DELETE $car RETURN BEFORE;",
             )
             .bind(("k", key.to_owned()))
             .await?;
-        let gone: Vec<Value> = res.take(5)?;
+        // The car's own DELETE is the last of the seven statements.
+        let gone: Vec<Value> = res.take(6)?;
         Ok(!gone.is_empty())
     }
 
@@ -304,6 +315,43 @@ impl Kb {
             .await?
             .check()
             .context("Cannot store the repair guide")?;
+        Ok(())
+    }
+
+    /// Sets (or with `None` clears) one service task's answer for a saved car.
+    pub async fn set_service_answer(
+        &self,
+        key: &str,
+        task: &str,
+        answer: Option<Value>,
+    ) -> Result<()> {
+        let _write = self.cars.lock().await;
+        let current: Vec<Value> = self
+            .db
+            .query("SELECT VALUE answers FROM type::record('car_service', $k)")
+            .bind(("k", key.to_owned()))
+            .await?
+            .take(0)?;
+        let mut answers = current
+            .into_iter()
+            .next()
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        match answer {
+            Some(a) => answers.insert(task.to_owned(), a),
+            None => answers.remove(task),
+        };
+        self.db
+            .query(
+                "UPSERT type::record('car_service', $k) CONTENT { answers: $a };
+                 UPDATE type::record('car', $k) SET updated_at = $now;",
+            )
+            .bind(("k", key.to_owned()))
+            .bind(("a", Value::Object(answers)))
+            .bind(("now", now()))
+            .await?
+            .check()
+            .context("Cannot store the service answer")?;
         Ok(())
     }
 

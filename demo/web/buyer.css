@@ -51,3 +51,19 @@ label.button.secondary{color:var(--green);background:#e8efe7}
 @media(min-width:900px){.landing{grid-template-areas:"hero garage" "sample garage" "tools tools"}.landing>.toolkit{grid-area:tools}.kits{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .callout.maybe{background:#fff9e0;border-color:#c9a227;color:#5a4508}
 .badge.maybe{background:#fbf0c4;color:#6a520b}
+/* First service */
+.service-tasks{display:grid;gap:8px;margin-top:8px}
+.svc-task{border:1px solid var(--line);border-radius:12px;padding:8px 14px;background:#fbfbf8}
+.svc-task summary{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;cursor:pointer;font-weight:600}
+.svc-note{margin:8px 0}
+.svc-note.todo{color:#7a3e0c;font-weight:600}
+.svc-answer{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0}
+.svc-answer button{margin:0}
+.svc-answer button.chosen{outline:2px solid var(--green);background:#d6e8d9}
+.svc-answer button.link{background:none;color:var(--muted);padding:4px 6px;font-weight:500}
+.svc-when{display:flex;flex-wrap:wrap;align-items:center;gap:6px;width:100%}
+.svc-when input{border:1px solid #aebdb1;border-radius:6px;padding:.4rem;font:inherit;width:9.5rem}
+.svc-need{border-top:1px dashed var(--line);margin-top:8px;padding-top:8px}
+.svc-need p{margin:6px 0}
+.svc-summary{background:#eef4e8;border-radius:10px;padding:10px 14px}
+.svc-summary ul{margin:6px 0 0}

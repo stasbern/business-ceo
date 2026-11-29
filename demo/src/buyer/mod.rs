@@ -3,6 +3,7 @@
 mod blank;
 mod garage;
 mod posting;
+mod service;
 #[cfg(test)]
 pub(crate) mod tests;
 mod toolkit;
@@ -176,6 +177,7 @@ pub fn routes_with(
         .route("/api/buyer/cars/{id}/parts/ask", post(garage::ask))
         .route("/api/buyer/cars/{id}/repair", post(garage::repair))
         .route("/api/buyer/cars/{id}/repair/check", post(garage::check))
+        .route("/api/buyer/cars/{id}/service", post(service::answer))
         .route("/api/buyer/cars/{id}/vin", post(garage::set_vin))
         .route("/research/{doc}/{section}", get(passage))
         .route("/api/buyer/toolkit", get(toolkit::get).put(toolkit::put))

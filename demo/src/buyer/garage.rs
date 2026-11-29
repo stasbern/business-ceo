@@ -165,6 +165,9 @@ fn card(row: &Value) -> Value {
 }
 
 /// The saved car in the shape of a live review, plus its parts work.
+pub(super) async fn shaped_for(b: &Buyer, key: &str) -> Result<Json<Value>, Failure> {
+    shaped(b, key).await
+}
 async fn shaped(b: &Buyer, key: &str) -> Result<Json<Value>, Failure> {
     let s = load(b, key).await?;
     let c = &s.car;
@@ -232,6 +235,7 @@ async fn shaped(b: &Buyer, key: &str) -> Result<Json<Value>, Failure> {
         "ai": b.agents.is_some(), "parts": rows.len(), "manual": manual_link(&rows),
         "vin": vin_info(&s),
         "known_parts": known, "other_parts": other, "part_answers": s.answers, "repair_guides": guides,
+        "service": super::service::view(&effective(&s), &s.service),
     })))
 }
 

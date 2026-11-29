@@ -248,3 +248,6 @@ DEFINE INDEX IF NOT EXISTS repair_guide_car ON repair_guide FIELDS car;
 
 -- The buyer's own tools (one toolkit per workbench): ticked kit tools and additions.
 DEFINE TABLE IF NOT EXISTS toolkit SCHEMALESS;
+
+-- The buyer's service answers for one saved car, keyed by task: car_service:<car key>.
+DEFINE TABLE IF NOT EXISTS car_service SCHEMALESS;

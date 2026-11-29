@@ -494,6 +494,106 @@ async fn a_saved_car_gets_fitting_parts_and_playbook_answers_with_table_numbers_
 }
 
 #[tokio::test]
+async fn a_saved_car_plans_its_first_service_from_checks_and_the_service_book() {
+    let h = Harness::start("json", false).await;
+    let r: Value = h
+        .client
+        .post(format!("{}/api/buyer/posting-copy", h.base))
+        .header(
+            "x-posting-url",
+            "https://www.willhaben.at/iad/gebrauchtwagen/d/auto/fixture-9000000000000001/",
+        )
+        .body(include_str!("../tests/fixtures/willhaben-synthetic.html"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let saved = h.ok("/api/buyer/cars", json!({"review": r["id"]})).await;
+    let id = saved["saved"]["id"].as_str().unwrap().to_owned();
+    let ids = |car: &Value| -> Vec<String> {
+        car["service"]["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let task = |car: &Value, id: &str| -> Value {
+        car["service"]["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    // Manual gearbox, fuel not stated: both fuel-specific tasks show, no automatic gearbox oil.
+    let tasks = ids(&saved);
+    assert!(tasks.contains(&"fuel_filter".into()) && tasks.contains(&"spark_plugs".into()));
+    assert!(!tasks.contains(&"gearbox_oil".into()));
+    assert_eq!(task(&saved, "oil")["state"], "open");
+    assert_eq!(saved["service"]["km"], 167000);
+
+    let path = format!("/api/buyer/cars/{id}/service");
+    let car = h
+        .ok(&path, json!({"task": "brakes", "status": "needs"}))
+        .await;
+    assert_eq!(task(&car, "brakes")["state"], "todo");
+    assert_eq!(
+        task(&car, "brakes")["parts"],
+        "front brake pads and front brake discs"
+    );
+    let car = h
+        .ok(
+            &path,
+            json!({"task": "oil", "status": "done", "km": 150000}),
+        )
+        .await;
+    assert_eq!(
+        task(&car, "oil")["state"],
+        "todo",
+        "17,000 km since the last change"
+    );
+    assert_eq!(task(&car, "oil")["note"], "Due: 17000 km since.");
+    let car = h
+        .ok(&path, json!({"task": "timing_belt", "status": "unknown"}))
+        .await;
+    assert_eq!(task(&car, "timing_belt")["state"], "find_out");
+    assert_eq!(
+        task(&car, "brakes")["state"],
+        "todo",
+        "earlier answers are kept"
+    );
+
+    for bad in [
+        json!({"task": "brakes", "status": "done"}),
+        json!({"task": "oil", "status": "good"}),
+        json!({"task": "oil", "status": "done"}),
+        json!({"task": "oil", "status": "done", "date": "2999-01"}),
+        json!({"task": "warp_core", "status": "good"}),
+    ] {
+        assert_eq!(h.post(&path, bad.clone()).await.status(), 400, "{bad}");
+    }
+    let car = h
+        .ok(&path, json!({"task": "brakes", "status": "clear"}))
+        .await;
+    assert_eq!(task(&car, "brakes")["state"], "open");
+    let opened: Value = h
+        .get(&format!("/api/buyer/cars/{id}"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        task(&opened, "oil")["answer"]["km"],
+        150000,
+        "answers are saved with the car"
+    );
+}
+
+#[tokio::test]
 async fn a_repair_guide_follows_the_manual_page_with_its_figures_and_reads_the_site_once() {
     let h = Harness::start("json", false).await;
     let r: Value = h
