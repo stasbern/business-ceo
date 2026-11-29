@@ -126,7 +126,7 @@ async function review(input) {
   controller?.abort();
   controller = new AbortController();
   busy(true);
-  say(el('status'), input.kind === 'sample' ? 'Preparing the example…' : 'Reading the posting with your chat model and matching it against the research. A self-hosted model can take a few minutes…', 'busy');
+  say(el('status'), input.kind === 'sample' ? 'Preparing the example…' : 'Reading the posting…', 'busy');
   try {
     const r = await post('/api/buyer/review', input, controller.signal);
     if (id !== run) return;
@@ -440,8 +440,8 @@ function guideCard(g, open) {
     if (s.tools?.length) c.append(item('small', `Special tools and parts named: ${s.tools.join(', ')}`));
     const now = toolkit ? [...toolkit.have, ...Object.values(toolkit.custom || {}).flat()] : null;
     c.append(item('small', now && !sameTools(now, fb.tools)
-      ? `Judged against your toolkit as it was (${fb.tools.length} tools). It has changed since: check again with your tools.`
-      : `Judged by the chat model against your ${fb.tools.length} saved tools.`));
+      ? 'Your toolkit has changed since: check again.'
+      : `Judged against your ${fb.tools.length} tools.`));
     box.append(c);
   } else if (job) {
     const c = item('div', '');
@@ -466,7 +466,7 @@ function guideCard(g, open) {
   if (!job) box.append(listBlock('Special tools and parts named in the manual', s.tools));
   box.append(listBlock('Cautions and torque values', s.cautions));
   if (!x.pages?.length || x.closest) {
-    const why = x.reason ? ` The chat model: “${x.reason}”` : '';
+    const why = x.reason ? ` Reason: “${x.reason}”` : '';
     const note = item('p', x.closest
       ? `No page in this manual is for exactly this job, so these are its closest matches by keyword. Check they fit your car before you start.${why}`
       : `No matching procedure in this workshop manual. Try the manual link or the video search below.${why}`);
@@ -492,7 +492,7 @@ function guideCard(g, open) {
   if (x.youtube) links.append(ext(x.youtube, 'How-to videos on YouTube'), ' ');
   if (x.manual?.url) links.append(ext(x.manual.url, 'Whole workshop manual for this model'));
   if (active?.saved && active.ai) {
-    if (x.pages?.length && toolkit && toolCount(toolkit)) links.append(' ', act('Check again with my tools', () => partsCall('/repair/check', {topic: g.topic}, `Asking the chat model whether you can do “${g.topic}” with your tools…`, true)));
+    if (x.pages?.length && toolkit && toolCount(toolkit)) links.append(' ', act('Check again with my tools', () => partsCall('/repair/check', {topic: g.topic}, `Checking “${g.topic}” against your tools…`, true)));
     links.append(' ', act('Search again', () => repairCall(g.topic, true, true)));
   }
   box.append(links, item('small', 'Steps and figures are the factory manual’s own, read from LEMON Manuals for this lookup. The manual can be for a sister variant; check the line above before you start.'));
@@ -713,14 +713,14 @@ async function repairCall(topic, again = false, quiet = false) {
     return true;
   }
   if (!r.saved && !(r.id && await saveCar(r))) return;
-  const what = again ? `Searching the workshop manual again for “${topic}”` : `Finding “${topic}” in the workshop manual`;
-  return partsCall('/repair', {topic, again}, `${what} and building the steps. A self-hosted model can take a few minutes…`, quiet);
+  const what = again ? `Searching the workshop manual again for “${topic}”…` : `Finding “${topic}” in the workshop manual…`;
+  return partsCall('/repair', {topic, again}, what, quiet);
 }
-el('fit-parts').onclick = () => partsCall('/parts', {}, 'Asking your chat model which parts-table rows fit this car. A self-hosted model can take a few minutes…');
+el('fit-parts').onclick = () => partsCall('/parts', {}, 'Finding the parts that fit this car…');
 el('ask-part').onsubmit = async e => {
   e.preventDefault();
   const q = el('part-question').value.trim();
-  if (!await partsCall('/parts/ask', {question: q}, `Working through the parts playbook for “${q}”. A self-hosted model can take a few minutes…`)) return;
+  if (!await partsCall('/parts/ask', {question: q}, `Looking up “${q}”…`)) return;
   el('ask-part').reset();
   if (active.manual) await repairCall(q);
 };
@@ -803,7 +803,7 @@ function renderToolkit() {
     return box;
   }));
   el('tool-photo').closest('.photo-row').hidden = !t.photo;
-  el('photo-note').textContent = t.photo ? `The photo goes to ${t.photo} once to recognise the tools and is not stored.` : '';
+  el('photo-note').textContent = '';
 }
 // Catalogue tools are ticked; others are added to their kit's own list.
 function addTools(list) {
@@ -827,7 +827,7 @@ function saveToolkit() {
     try {
       toolkit = await request('PUT', '/api/buyer/toolkit', body);
       renderToolkit();
-      say(el('toolkit-status'), 'Saved. Repair guides will use your toolkit.');
+      say(el('toolkit-status'), 'Saved.');
     } catch (e) {
       say(el('toolkit-status'), e.message, 'error');
     }
@@ -852,7 +852,7 @@ el('tool-photo').onchange = async e => {
   e.target.value = '';
   if (!file) return;
   el('photo-found').hidden = true;
-  say(el('toolkit-status'), `Looking for tools in the photo with ${toolkit.photo}…`, 'busy');
+  say(el('toolkit-status'), 'Looking for tools in the photo…', 'busy');
   try {
     const blob = await shrink(file);
     const r = await fetch('/api/buyer/toolkit/photo', {method: 'POST', headers: {'Content-Type': blob.type || 'application/octet-stream'}, body: blob});
@@ -981,7 +981,7 @@ function renderApplies(r) {
 el('copy').onclick = async () => {
   try {
     await navigator.clipboard.writeText(active.seller_message);
-    el('copied').textContent = 'Copied. Nothing was sent.';
+    el('copied').textContent = 'Copied.';
   } catch {
     const range = document.createRange();
     range.selectNodeContents(el('message'));
@@ -1016,7 +1016,7 @@ function updateNote() {
   draftChanged();
 }
 async function readTip(focus, out, id) {
-  say(out, active?.ai ? 'Finding a source-backed answer with your configured models…' : 'Reading the local research…', 'busy');
+  say(out, 'Finding an answer…', 'busy');
   try {
     const a = await post('/api/buyer/tip', {topic: focus, guide: active.guide, car: active.car}, controller.signal);
     if (id !== run) return;

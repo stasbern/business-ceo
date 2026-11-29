@@ -196,7 +196,7 @@ if (typeof document === 'undefined' && typeof module === 'object') {
     try {
       draftBusy = true;
       el('fill-pdf').disabled = true;
-      say(el('draft-status'), 'Getting the ÖAMTC blank and filling your draft in this tab…', 'busy');
+      say(el('draft-status'), 'Preparing your draft…', 'busy');
       const response = await fetch('/api/buyer/contract-blank', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}', signal: controller.signal});
       if (!response.ok) {
         const e = await response.json().catch(() => ({}));
@@ -208,7 +208,7 @@ if (typeof document === 'undefined' && typeof module === 'object') {
       draftUrl = URL.createObjectURL(new Blob([result], {type: 'application/pdf'}));
       el('draft-download').href = draftUrl;
       el('draft-download').hidden = false;
-      say(el('draft-status'), 'Unsigned draft ready. Read every page and complete open items with the seller.');
+      say(el('draft-status'), 'Draft ready. Read every page and complete open items with the seller.');
     } catch (err) {
       if (rev === draftRevision) say(el('draft-status'), err.message.includes('encode') ? 'This form font cannot represent one of the characters. Nothing was exported. Use the original fillable form for those entries.' : err.message, 'error');
     } finally {
