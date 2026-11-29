@@ -1,7 +1,8 @@
 //! Workshop-manual pages from LEMON Manuals (and Operation CHARM, which it mirrors), read on
-//! demand for one buyer's repair question: the manual's "all links on one page" index once,
-//! then the few procedure pages the chat model picks. One request at a time, at least a second
-//! apart, cached by the caller; never the /bundle/ downloads, which robots.txt disallows.
+//! demand for one buyer's repair question: the manual's table of contents once, then the few
+//! procedure pages the chat model picks, descending through folder pages when it picks one.
+//! One request at a time, at least a second apart, cached by the caller; never the /bundle/
+//! downloads, which robots.txt disallows.
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
 use scraper::{ElementRef, Html, Node, Selector};
@@ -15,7 +16,10 @@ use tokio::sync::Mutex;
 use url::Url;
 
 const HOSTS: [&str; 2] = ["lemon-manuals.org.ua", "charm.li"];
-const INDEX_PAGE: &str = "Repair%20and%20Diagnosis%20%28Single%20Page%29/";
+/// LEMON's "all links on one page" table of contents. CHARM manuals, and LEMON's copies of
+/// them, have only the tree page, which lists the same links (some lead to folder pages).
+const SINGLE_PAGE: &str = "Repair%20and%20Diagnosis%20%28Single%20Page%29/";
+const TREE: &str = "Repair%20and%20Diagnosis/";
 const MAX_INDEX: usize = 24 * 1024 * 1024;
 const MAX_PAGE: usize = 3 * 1024 * 1024;
 const MAX_BLOCKS: usize = 250;
@@ -32,7 +36,7 @@ pub struct Index {
     pub title: String,
     pub entries: Vec<Entry>,
 }
-/// (manual vehicle, relative procedure links) as read from the site, for the caller to cache.
+/// (manual vehicle, procedure links relative to the manual's base) as read from the site, for the caller to cache.
 pub type Toc = (String, Vec<String>);
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -46,6 +50,19 @@ pub struct Page {
     pub title: String,
     pub blocks: Vec<Block>,
     pub courtesy: Option<String>,
+    /// Links to deeper pages of the manual (link text, absolute URL).
+    #[serde(default)]
+    pub links: Vec<Entry>,
+}
+impl Page {
+    /// A navigation page: links to deeper pages and nothing else to read.
+    pub fn is_folder(&self) -> bool {
+        !self.links.is_empty()
+            && self.blocks.iter().all(|b| match b {
+                Block::Text { text } => self.links.iter().any(|l| l.path == *text),
+                Block::Image { .. } => false,
+            })
+    }
 }
 
 pub struct Site {
@@ -142,10 +159,10 @@ impl Site {
             .send()
             .await;
         *last = Some(Instant::now());
-        let mut r = sent.context("the manual site did not answer")?;
+        let mut r = sent.with_context(|| format!("the manual site did not answer for {url}"))?;
         ensure!(
             r.status().is_success(),
-            "the manual site answered HTTP {}",
+            "the manual site answered HTTP {} for {url}",
             r.status()
         );
         let mut body = Vec::new();
@@ -165,17 +182,21 @@ impl Site {
         base: &Url,
         cached: Option<Toc>,
     ) -> Result<(Arc<Index>, Option<Toc>)> {
-        let page = base.join(INDEX_PAGE)?;
-        if let Some(i) = self.indexes.lock().unwrap().get(page.as_str()) {
+        if let Some(i) = self.indexes.lock().unwrap().get(base.as_str()) {
             return Ok((i.clone(), None));
         }
+        // Older caches hold links relative to the single page.
+        let cached = cached.filter(|(_, hrefs)| {
+            hrefs
+                .iter()
+                .all(|h| h.starts_with(SINGLE_PAGE) || h.starts_with(TREE))
+        });
         let (index, fresh) = match cached {
-            Some((title, hrefs)) => (from_hrefs(title, &hrefs, &page), None),
+            Some((title, hrefs)) => (from_hrefs(title, &hrefs, base), None),
             None => {
-                let html = self.get(&page, MAX_INDEX).await?;
-                let (title, hrefs) = parse_index(&html)?;
+                let (title, hrefs) = self.read_toc(base).await?;
                 (
-                    from_hrefs(title.clone(), &hrefs, &page),
+                    from_hrefs(title.clone(), &hrefs, base),
                     Some((title, hrefs)),
                 )
             }
@@ -185,8 +206,34 @@ impl Site {
         if memo.len() >= 4 {
             memo.clear();
         }
-        memo.insert(page.to_string(), index.clone());
+        memo.insert(base.to_string(), index.clone());
         Ok((index, fresh))
+    }
+    async fn read_toc(&self, base: &Url) -> Result<Toc> {
+        let pages: &[&str] = if base.host_str() == Some("charm.li") {
+            &[TREE]
+        } else {
+            &[SINGLE_PAGE, TREE]
+        };
+        let mut failed = vec![];
+        for dir in pages {
+            let read = async {
+                let html = self.get(&base.join(dir)?, MAX_INDEX).await?;
+                parse_index(&html)
+            };
+            match read.await {
+                Ok((title, hrefs)) => {
+                    let title = if title.is_empty() {
+                        vehicle(base)
+                    } else {
+                        title
+                    };
+                    return Ok((title, hrefs.iter().map(|h| format!("{dir}{h}")).collect()));
+                }
+                Err(e) => failed.push(format!("{e:#}")),
+            }
+        }
+        anyhow::bail!("no table of contents: {}", failed.join("; "))
     }
 
     pub async fn page(&self, url: &str) -> Result<Page> {
@@ -218,16 +265,39 @@ fn decode(segment: &str) -> String {
 fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
+/// "2010 Volkswagen GTI (5K1) L4-2.0L Turbo (CBFA)" from the manual's base path.
+fn vehicle(base: &Url) -> String {
+    let parts: Vec<String> = base
+        .path_segments()
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .map(decode)
+        .collect();
+    match parts.as_slice() {
+        [make, year, model, ..] => format!("{year} {make} {model}"),
+        _ => parts.join(" "),
+    }
+}
+/// A link to a deeper page of the same manual, as written in the page.
+fn relative(href: &str) -> bool {
+    !href.starts_with('/')
+        && !href.starts_with("..")
+        && !href.contains(':')
+        && !href.contains("bundle")
+}
 
-/// (manual vehicle, relative procedure links) from the single-page table of contents.
+/// (manual vehicle, procedure links relative to the page) from a table of contents.
 pub fn parse_index(html: &str) -> Result<Toc> {
     static TITLE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"<title>[^<]*?— ([^<]+?)(?: Service Manual)?(?: ~[^<]*)?</title>").unwrap()
+        Regex::new(r"<title>[^<]*?— ([^<]+?)(?: Service Manual)?(?: [~|][^<]*)?</title>").unwrap()
     });
-    static LINK: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r##"<a href="([^"#?<>]{1,600})">"##).unwrap());
+    static LINK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r##"<a href=(?:"([^"#?<>]{1,600})"|'([^'#?<>]{1,600})')"##).unwrap()
+    });
     let start = html
-        .find("<div class=\"main\">")
+        .find("class=\"main\"")
+        .or_else(|| html.find("class='main'"))
         .context("not a manual table of contents")?;
     let title = TITLE
         .captures(html)
@@ -236,13 +306,9 @@ pub fn parse_index(html: &str) -> Result<Toc> {
     let mut seen = BTreeSet::new();
     let hrefs: Vec<String> = LINK
         .captures_iter(&html[start..])
-        .map(|c| c[1].to_owned())
-        .filter(|h| {
-            !h.starts_with('/')
-                && !h.starts_with("..")
-                && !h.contains("://")
-                && !h.contains("bundle")
-        })
+        .filter_map(|c| c.get(1).or_else(|| c.get(2)))
+        .map(|m| m.as_str().to_owned())
+        .filter(|h| relative(h))
         .filter(|h| seen.insert(h.clone()))
         .collect();
     ensure!(
@@ -251,14 +317,15 @@ pub fn parse_index(html: &str) -> Result<Toc> {
     );
     Ok((title, hrefs))
 }
-fn from_hrefs(title: String, hrefs: &[String], page: &Url) -> Index {
+fn from_hrefs(title: String, hrefs: &[String], base: &Url) -> Index {
     let entries = hrefs
         .iter()
         .filter_map(|h| {
-            let url = page.join(h).ok()?;
+            let url = base.join(h).ok()?;
             let path = h
                 .trim_end_matches('/')
                 .split('/')
+                .skip(1)
                 .map(decode)
                 .collect::<Vec<_>>()
                 .join(" / ");
@@ -269,6 +336,21 @@ fn from_hrefs(title: String, hrefs: &[String], page: &Url) -> Index {
         })
         .collect();
     Index { title, entries }
+}
+impl Index {
+    /// The manual's first two section levels, in order: its vocabulary for search terms.
+    pub fn sections(&self, limit: usize) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        self.entries
+            .iter()
+            .filter_map(|e| {
+                let mut parts = e.path.split(" / ");
+                Some(format!("{} / {}", parts.next()?, parts.next()?))
+            })
+            .filter(|s| seen.insert(s.clone()))
+            .take(limit)
+            .collect()
+    }
 }
 
 /// Table-of-contents entries for a job, best first. The model picks among these.
@@ -354,68 +436,107 @@ pub fn parse_page(html: &str, url: &Url) -> Result<Page> {
         .next()
         .map(|h| squash(&h.text().collect::<String>()))
         .unwrap_or_default();
-    let mut page = Page {
-        url: url.to_string(),
-        title,
-        blocks: vec![],
-        courtesy: None,
+    let mut reader = Reader {
+        base: url,
+        line: String::new(),
+        page: Page {
+            url: url.to_string(),
+            title,
+            blocks: vec![],
+            courtesy: None,
+            links: vec![],
+        },
     };
-    walk(main, url, &mut page);
+    reader.walk(main);
+    reader.flush();
+    let mut page = reader.page;
     page.blocks.truncate(MAX_BLOCKS);
     Ok(page)
 }
 fn text_block(page: &mut Page, raw: &str) {
     let t = squash(raw);
-    let t = t.trim_start_matches("--").trim();
+    let t = t.trim_start_matches(['-', '•', ' ']);
     if t.chars().count() > 1 {
         page.blocks.push(Block::Text {
             text: t.chars().take(800).collect(),
         });
     }
 }
-fn walk(el: ElementRef, base: &Url, page: &mut Page) {
-    static IMG: LazyLock<Selector> = LazyLock::new(|| Selector::parse("img").unwrap());
-    static CELL: LazyLock<Selector> = LazyLock::new(|| Selector::parse("td, th").unwrap());
-    for child in el.children() {
-        match child.value() {
-            Node::Text(t) => text_block(page, t),
-            Node::Element(e) => {
-                let Some(c) = ElementRef::wrap(child) else {
-                    continue;
-                };
-                let has_img = c.select(&IMG).next().is_some();
-                match e.name() {
-                    "h1" | "script" | "style" | "noscript" => {}
-                    "img" => {
-                        if let Some(src) = e.attr("src").and_then(|s| base.join(s).ok())
-                            && src.host_str() == base.host_str()
+/// LEMON pages put steps in paragraphs; CHARM pages write inline text separated by `<br>`.
+struct Reader<'a> {
+    base: &'a Url,
+    line: String,
+    page: Page,
+}
+impl Reader<'_> {
+    fn flush(&mut self) {
+        let line = std::mem::take(&mut self.line);
+        text_block(&mut self.page, &line);
+    }
+    fn walk(&mut self, el: ElementRef) {
+        static IMG: LazyLock<Selector> = LazyLock::new(|| Selector::parse("img").unwrap());
+        static CELL: LazyLock<Selector> = LazyLock::new(|| Selector::parse("td, th").unwrap());
+        for child in el.children() {
+            match child.value() {
+                Node::Text(t) => self.line.push_str(t),
+                Node::Element(e) => {
+                    let Some(c) = ElementRef::wrap(child) else {
+                        continue;
+                    };
+                    let has_img = c.select(&IMG).next().is_some();
+                    match e.name() {
+                        "h1" | "script" | "style" | "noscript" | "button" => {}
+                        "br" => self.flush(),
+                        "img" => {
+                            self.flush();
+                            if let Some(src) = e.attr("src").and_then(|s| self.base.join(s).ok())
+                                && src.host_str() == self.base.host_str()
+                                && !src.path().starts_with("/icons/")
+                            {
+                                self.page.blocks.push(Block::Image {
+                                    src: src.to_string(),
+                                    alt: e.attr("alt").unwrap_or_default().to_owned(),
+                                });
+                            }
+                        }
+                        "span" if e.classes().any(|k| k == "imageCourtesyNote") => {
+                            self.page.courtesy = Some(squash(&c.text().collect::<String>()));
+                        }
+                        "a" if !has_img => {
+                            if let Some(href) = e.attr("href").filter(|h| relative(h))
+                                && let Ok(url) = self.base.join(href)
+                            {
+                                self.page.links.push(Entry {
+                                    path: squash(&c.text().collect::<String>()),
+                                    url: url.to_string(),
+                                });
+                            }
+                            self.walk(c);
+                        }
+                        "b" | "i" | "u" | "em" | "strong" | "span" | "sup" | "sub" | "font"
+                        | "small" | "code"
+                            if !has_img =>
                         {
-                            page.blocks.push(Block::Image {
-                                src: src.to_string(),
-                                alt: e.attr("alt").unwrap_or_default().to_owned(),
-                            });
+                            self.walk(c)
+                        }
+                        "tr" if !has_img => {
+                            self.flush();
+                            let cells: Vec<String> = c
+                                .select(&CELL)
+                                .map(|td| squash(&td.text().collect::<String>()))
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            text_block(&mut self.page, &cells.join(" | "));
+                        }
+                        _ => {
+                            self.flush();
+                            self.walk(c);
+                            self.flush();
                         }
                     }
-                    "span" if e.classes().any(|k| k == "imageCourtesyNote") => {
-                        page.courtesy = Some(squash(&c.text().collect::<String>()));
-                    }
-                    "p" | "li" | "h2" | "h3" | "h4" | "h5" | "dt" | "dd" | "caption"
-                        if !has_img =>
-                    {
-                        text_block(page, &c.text().collect::<String>());
-                    }
-                    "tr" if !has_img => {
-                        let cells: Vec<String> = c
-                            .select(&CELL)
-                            .map(|td| squash(&td.text().collect::<String>()))
-                            .filter(|s| !s.is_empty())
-                            .collect();
-                        text_block(page, &cells.join(" | "));
-                    }
-                    _ => walk(c, base, page),
                 }
+                _ => {}
             }
-            _ => {}
         }
     }
 }
@@ -438,6 +559,68 @@ pub(crate) mod tests {
   <table><tr><td>Bolt</td><td>70 Nm + 90°</td></tr></table>
   <img src="https://evil.example/x.png"><script>alert(1)</script>
 </div></div></body></html>"#;
+    /// CHARM has no single-page index; its tree page uses single quotes and extra attributes.
+    pub(crate) const TREE_PAGE: &str = r#"<html><head><title>Repair and Diagnosis — 2010 Volkswagen GTI (5K1) L4-2.0L Turbo (CBFA) Service Manual | Operation CHARM</title></head><body><div class=breadcrumbs><a class='breadcrumb-part' href='/Volkswagen/'>Volkswagen</a></div><div class='main'>
+<h1>Repair and Diagnosis</h1><button id='expand-all'>Expand All (for easy ctrl-f)</button><ul><li class='li-folder'><a name='Steering%20and%20Suspension/'>Steering and Suspension</a><ul><li><a href='Steering%20and%20Suspension/Suspension/Control%20Arm/Control%20Arm%20Bushing/' name='Steering%20and%20Suspension/Suspension/Control%20Arm/Control%20Arm%20Bushing/'>Control Arm Bushing</a><li><a href='Steering%20and%20Suspension/Suspension/Control%20Arm/Gone%20Control%20Arm%20Page/' name='Gone/'>Gone Control Arm Page</a></ul></ul></div></body></html>"#;
+    pub(crate) const FOLDER: &str = r#"<html><body><div class='main'>
+<h1>Control Arm Bushing</h1><button id='expand-all'>Expand All (for easy ctrl-f)</button> <ul><li><img class='folder-icon' src='/icons/service-and-repair.svg'><a href='Service%20and%20Repair/' name='Service%20and%20Repair/'>Service and Repair</a></ul></div></body></html>"#;
+    pub(crate) const CHARM_PAGE: &str = r#"<html><body><div class='main'>
+<h1>Control Arm Bushing: Service and Repair</h1><br><br> <b><a href='/hyperlink/Volkswagen/2010/x/Control%20Arm'>Control Arm</a> Bonded Rubber Bushing</b><br><br> <span class='indent-2'>&#09;</span><b>Special tools, testers and auxiliary items required</b><br><br> <span class='indent-2'>&#09;</span>&bull;<span class='indent-5'>&#09;</span> Tube (T10219/1) <br><br> <span class='indent-2'>&#09;</span>-<span class='indent-5'>&#09;</span>Remove the nuts - <b>arrows</b> -.<br><br> <br><div class='oxe-image'><img class='big-img' src='/images/IMP68Q313/euro641/1062989475/'></div><br><br></div></body></html>"#;
+
+    #[test]
+    fn a_charm_manual_reads_through_its_tree_folder_pages_and_br_separated_steps() {
+        let (title, hrefs) = parse_index(TREE_PAGE).unwrap();
+        assert_eq!(title, "2010 Volkswagen GTI (5K1) L4-2.0L Turbo (CBFA)");
+        assert_eq!(hrefs.len(), 2, "breadcrumbs and folder names are not pages");
+        let base = Url::parse(
+            "https://charm.li/Volkswagen/2010/GTI%20%285K1%29%20L4-2.0L%20Turbo%20%28CBFA%29/",
+        )
+        .unwrap();
+        assert_eq!(vehicle(&base), title);
+        let hrefs: Vec<String> = hrefs.iter().map(|h| format!("{TREE}{h}")).collect();
+        let index = from_hrefs(title, &hrefs, &base);
+        assert_eq!(
+            index.entries[0].path,
+            "Steering and Suspension / Suspension / Control Arm / Control Arm Bushing"
+        );
+        assert_eq!(index.sections(10), ["Steering and Suspension / Suspension"]);
+
+        let folder_url = Url::parse(&index.entries[0].url).unwrap();
+        let folder = parse_page(FOLDER, &folder_url).unwrap();
+        assert!(folder.is_folder(), "{folder:?}");
+        assert_eq!(
+            folder.links[0].url,
+            format!("{folder_url}Service%20and%20Repair/")
+        );
+
+        let page = parse_page(
+            CHARM_PAGE,
+            &folder_url.join("Service%20and%20Repair/").unwrap(),
+        )
+        .unwrap();
+        assert!(!page.is_folder() && page.links.is_empty());
+        assert_eq!(
+            page.blocks,
+            [
+                Block::Text {
+                    text: "Control Arm Bonded Rubber Bushing".into()
+                },
+                Block::Text {
+                    text: "Special tools, testers and auxiliary items required".into()
+                },
+                Block::Text {
+                    text: "Tube (T10219/1)".into()
+                },
+                Block::Text {
+                    text: "Remove the nuts - arrows -.".into()
+                },
+                Block::Image {
+                    src: "https://charm.li/images/IMP68Q313/euro641/1062989475/".into(),
+                    alt: String::new()
+                },
+            ]
+        );
+    }
 
     #[test]
     fn the_index_keeps_procedure_links_and_drops_navigation_and_bundles() {
@@ -447,8 +630,13 @@ pub(crate) mod tests {
             "2015 Volkswagen GTI Autobahn, 2.0L Eng VIN 4, Automatic DCT Trans"
         );
         assert_eq!(hrefs.len(), 5);
-        let page = Url::parse("https://lemon-manuals.org.ua/VW/2015/GTI/Repair%20and%20Diagnosis%20%28Single%20Page%29/").unwrap();
-        let index = from_hrefs(title, &hrefs, &page);
+        let hrefs: Vec<String> = hrefs.iter().map(|h| format!("{SINGLE_PAGE}{h}")).collect();
+        let base = Url::parse("https://lemon-manuals.org.ua/VW/2015/GTI/").unwrap();
+        let index = from_hrefs(title, &hrefs, &base);
+        assert_eq!(
+            index.entries[0].url,
+            "https://lemon-manuals.org.ua/VW/2015/GTI/Repair%20and%20Diagnosis%20%28Single%20Page%29/Steering%20and%20Suspension/Front%20Suspension/Control%20Arm%2C%20Removing%20And%20Installing/Removing/"
+        );
         assert_eq!(
             index.entries[0].path,
             "Steering and Suspension / Front Suspension / Control Arm, Removing And Installing / Removing"
@@ -546,5 +734,36 @@ pub(crate) mod tests {
         let page = site.page(&ranked[0].url).await.unwrap();
         println!("{} · {} blocks", page.title, page.blocks.len());
         assert!(page.blocks.iter().any(|b| matches!(b, Block::Text { .. })));
+    }
+
+    #[tokio::test]
+    #[ignore = "reads the real CHARM Golf Mk6 manual: its tree page and one page (two requests)"]
+    async fn the_real_charm_manual_is_read_through_its_tree() {
+        let site = Site::configured();
+        let base = site
+            .base(
+                "https://charm.li/Volkswagen/2010/GTI%20%285K1%29%20L4-2.0L%20Turbo%20%28CBFA%29/",
+            )
+            .unwrap();
+        let (index, _) = site.index(&base, None).await.unwrap();
+        assert!(index.entries.len() > 1000, "{}", index.entries.len());
+        assert_eq!(
+            index.title,
+            "2010 Volkswagen GTI (5K1) L4-2.0L Turbo (CBFA)"
+        );
+        let terms = vec!["control arm".to_owned(), "mounting bracket".to_owned()];
+        let ranked = rank(&index.entries, &terms, 40);
+        let hit = ranked
+            .iter()
+            .find(|e| e.path.ends_with("Control Arm With Mounting Bracket"))
+            .expect("the control arm procedure is in the tree");
+        let page = site.page(&hit.url).await.unwrap();
+        println!("{} · {} blocks", page.title, page.blocks.len());
+        assert!(!page.is_folder());
+        assert!(
+            page.blocks
+                .iter()
+                .any(|b| matches!(b, Block::Text { text } if text.starts_with("Remove the wheel")))
+        );
     }
 }

@@ -4,7 +4,7 @@ use super::{Buyer, Failure, failure, posting};
 use crate::{
     ai::{Agents, PartOption},
     kb::{PartRow, StoredCar},
-    manual::{self, Block},
+    manual::{self, Block, Entry},
 };
 use axum::{
     Json,
@@ -13,7 +13,10 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
 
 const NO_MODEL: &str = "The parts assistant needs the chat model. Set LLM_BASE_URL and BASE_MODEL in the repository-root .env and restart.";
 
@@ -368,17 +371,97 @@ fn steps(blocks: &[Block]) -> Vec<Value> {
     }
     steps
 }
-async fn manual_page(b: &Buyer, url: &str) -> Result<manual::Page, Failure> {
+/// `None` when the site fails (logged with the URL): one missing page must not sink the guide.
+async fn manual_page(b: &Buyer, url: &str) -> Result<Option<manual::Page>, Failure> {
     if let Some(cached) = b.kb.manual_page(url).await.map_err(stored)?
         && let Ok(page) = serde_json::from_value(cached)
     {
-        return Ok(page);
+        return Ok(Some(page));
     }
-    let page = b.manuals.page(url).await.map_err(manual_failure)?;
+    let page = match b.manuals.page(url).await {
+        Ok(page) => page,
+        Err(e) => {
+            eprintln!("Workshop manual: skipped a page: {e:#}");
+            return Ok(None);
+        }
+    };
     b.kb.put_manual_page(url, json!(page))
         .await
         .map_err(stored)?;
-    Ok(page)
+    Ok(Some(page))
+}
+/// The entries the model chooses, in its order.
+async fn pick(
+    agents: &Agents,
+    car: &Value,
+    topic: &str,
+    manual: &str,
+    entries: &[Entry],
+) -> Result<(Vec<Entry>, Option<String>), Failure> {
+    let candidates: Vec<(String, String)> = entries
+        .iter()
+        .take(40)
+        .enumerate()
+        .map(|(i, e)| (format!("p{i}"), e.path.clone()))
+        .collect();
+    let (ids, reason) = agents
+        .manual_pages(car, topic, manual, &candidates)
+        .await
+        .map_err(|e| model_failure("choosing manual pages", &e))?;
+    let chosen = ids
+        .iter()
+        .filter_map(|id| id.get(1..)?.parse::<usize>().ok())
+        .filter_map(|i| entries.get(i).cloned())
+        .collect();
+    Ok((chosen, reason))
+}
+const MAX_READS: usize = 8;
+/// Reads the chosen pages in order. A folder page's links go back to the model (or are
+/// followed when there is one), up to three levels down; returns the pages and the failures.
+async fn read_pages(
+    b: &Buyer,
+    agents: &Agents,
+    car: &Value,
+    topic: &str,
+    manual: &str,
+    chosen: Vec<Entry>,
+) -> Result<(Vec<(String, manual::Page)>, usize), Failure> {
+    let mut queue: VecDeque<(Entry, usize)> = chosen.into_iter().map(|e| (e, 0)).collect();
+    let (mut pages, mut reads, mut missed) = (vec![], 0, 0);
+    while let Some((entry, depth)) = queue.pop_front() {
+        if pages.len() >= 3 || reads >= MAX_READS {
+            break;
+        }
+        reads += 1;
+        let Some(page) = manual_page(b, &entry.url).await? else {
+            missed += 1;
+            continue;
+        };
+        if !page.is_folder() {
+            pages.push((entry.path, page));
+            continue;
+        }
+        if depth >= 3 {
+            continue;
+        }
+        let children: Vec<Entry> = page
+            .links
+            .iter()
+            .map(|l| Entry {
+                path: format!("{} / {}", entry.path, l.path),
+                url: l.url.clone(),
+            })
+            .collect();
+        let next = if children.len() == 1 {
+            children
+        } else {
+            pick(agents, car, topic, manual, &children).await?.0
+        };
+        for e in next.into_iter().rev() {
+            queue.push_front((e, depth + 1));
+        }
+    }
+    Ok((pages, missed))
 }
 
 /// A step-by-step guide for one part or problem from this model's workshop manual:
@@ -414,10 +497,6 @@ pub(super) async fn repair(
         ));
     };
     let car = car_facts(&s);
-    let terms = agents
-        .manual_terms(&car, topic)
-        .await
-        .map_err(|e| model_failure("finding manual search terms", &e))?;
     let cached = b.kb.manual_index(base.as_str()).await.map_err(stored)?;
     let (index, fresh) = b
         .manuals
@@ -429,28 +508,40 @@ pub(super) async fn repair(
             .await
             .map_err(stored)?;
     }
-    let mut words = terms.terms.clone();
-    words.push(topic.to_owned());
-    let ranked = manual::rank(&index.entries, &words, 40);
-    let candidates: Vec<(String, String)> = ranked
-        .iter()
-        .enumerate()
-        .map(|(i, e)| (format!("p{i}"), e.path.clone()))
-        .collect();
-    let (picked, reason) = agents
-        .manual_pages(&car, topic, &index.title, &candidates)
-        .await
-        .map_err(|e| model_failure("choosing manual pages", &e))?;
-    let mut pages = vec![];
-    for id in &picked {
-        let Some(entry) = id
-            .get(1..)
-            .and_then(|i| i.parse::<usize>().ok())
-            .and_then(|i| ranked.get(i))
-        else {
+    let sections = index.sections(150);
+    let (mut tried, mut video, mut reason) = (vec![], None, None);
+    let (mut pages, mut missed) = (vec![], 0);
+    // When nothing among the best matches fits, the model searches once more with other words.
+    for _ in 0..2 {
+        let terms = agents
+            .manual_terms(&car, topic, &sections, &tried)
+            .await
+            .map_err(|e| model_failure("finding manual search terms", &e))?;
+        video = video.or(terms.youtube);
+        let mut words = terms.terms.clone();
+        words.push(topic.to_owned());
+        tried.extend(terms.terms);
+        let ranked: Vec<Entry> = manual::rank(&index.entries, &words, 40)
+            .into_iter()
+            .cloned()
+            .collect();
+        if ranked.is_empty() {
             continue;
-        };
-        pages.push((entry.path.clone(), manual_page(&b, &entry.url).await?));
+        }
+        let (chosen, why) = pick(agents, &car, topic, &index.title, &ranked).await?;
+        reason = why;
+        let (found, failed) = read_pages(&b, agents, &car, topic, &index.title, chosen).await?;
+        missed += failed;
+        pages = found;
+        if !pages.is_empty() {
+            break;
+        }
+    }
+    if pages.is_empty() && missed > 0 {
+        return Err(failure(
+            StatusCode::BAD_GATEWAY,
+            "The workshop-manual site did not return the pages chosen for this job. The manual link still works; try again later.",
+        ));
     }
     let text: String = pages
         .iter()
@@ -484,8 +575,8 @@ pub(super) async fn repair(
     let guide = json!({
         "topic": topic,
         "manual": {"url": base.as_str(), "title": index.title},
-        "youtube": youtube(&s, topic, terms.youtube),
-        "terms": terms.terms,
+        "youtube": youtube(&s, topic, video),
+        "terms": tried,
         "reason": reason,
         "summary": summary,
         "pages": pages.iter().map(|(path, p)| json!({

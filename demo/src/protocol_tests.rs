@@ -4,7 +4,7 @@ use super::*;
 use axum::http::{HeaderMap, Uri};
 use std::sync::{
     Mutex,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 type Log = Arc<Mutex<Vec<Value>>>;
@@ -123,20 +123,32 @@ async fn mock_chat(
             "ask_seller_de": ["Können Sie mir die FIN schicken?"], "open_questions": "Engine code"})
     } else if text.contains("Turn a car buyer's repair topic") {
         assert_eq!(input["topic"], "Querlenker vorne links");
-        json!({"terms": ["control arm", "removing", "<part>"],
-            "youtube": "VW Golf 7 2.0 TDI front control arm replacement"})
+        let charm = input["sections"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Steering and Suspension / Suspension"));
+        if charm && input["tried"].as_array().unwrap().is_empty() {
+            json!({"terms": ["wishbone"], "youtube": "VW Golf 6 control arm"})
+        } else {
+            json!({"terms": ["control arm", "removing", "<part>"],
+                "youtube": "VW Golf 7 2.0 TDI front control arm replacement"})
+        }
     } else if text.contains("Pick the workshop-manual pages") {
-        assert!(input["manual"].as_str().unwrap().contains("GTI Autobahn"));
+        assert!(input["manual"].as_str().unwrap().contains("GTI"));
         let pages = input["pages"].as_array().unwrap();
         assert!(pages[0]["path"].as_str().unwrap().contains("Control Arm"));
-        json!({"pages": [pages[0]["id"], "p99"], "reason": "Removal procedure for the front control arm."})
+        let gone = pages
+            .iter()
+            .filter(|p| p["path"].as_str().unwrap().contains("Gone"))
+            .map(|p| p["id"].clone());
+        let ids: Vec<Value> = [pages[0]["id"].clone(), json!("p99")]
+            .into_iter()
+            .chain(gone)
+            .collect();
+        json!({"pages": ids, "reason": "Removal procedure for the front control arm."})
     } else if text.contains("Summarise one repair") {
-        assert!(
-            input["pages"]
-                .as_str()
-                .unwrap()
-                .contains("Remove the wheel.")
-        );
+        let pages = input["pages"].as_str().unwrap();
+        assert!(pages.contains("Remove the wheel.") || pages.contains("Remove the nuts"));
         json!({"overview": "Unbolt and swap the arm.", "matches_car": "The manual is a GTI petrol; the suspension is shared.",
             "tools": [":T10149", "Hydraulic lift XYZ"], "cautions": ["Bolt 70 Nm + 90°"], "difficulty": "workshop", "difficulty_why": "Needs a lift and the special tool T10149."})
     } else {
@@ -200,20 +212,29 @@ struct Harness {
     log: Log,
     client: reqwest::Client,
     manual_hits: Arc<AtomicUsize>,
+    /// Serve the manual as CHARM does: no single-page index, a tree page and folder pages.
+    charm: Arc<AtomicBool>,
     _dirs: (tempfile::TempDir, tempfile::TempDir),
 }
 /// The parts fixture's manual link, https://manual.example/Volkswagen/2015/GTI/, served locally.
-async fn mock_manual(hits: Arc<AtomicUsize>) -> String {
+async fn mock_manual(hits: Arc<AtomicUsize>, charm: Arc<AtomicBool>) -> String {
     serve(Router::new().fallback(move |uri: Uri| {
-        let hits = hits.clone();
+        let (hits, charm) = (hits.clone(), charm.clone());
         async move {
+            use crate::manual::tests::{CHARM_PAGE, FOLDER, INDEX, PAGE, TREE_PAGE};
             hits.fetch_add(1, Ordering::SeqCst);
-            let html = if uri.path().ends_with("Single%20Page%29/") {
-                crate::manual::tests::INDEX
-            } else {
-                crate::manual::tests::PAGE
+            let path = uri.path();
+            let html = match (charm.load(Ordering::SeqCst), path) {
+                (false, p) if p.ends_with("Single%20Page%29/") => INDEX,
+                (false, _) => PAGE,
+                (true, p) if p.ends_with("Single%20Page%29/") || p.contains("Gone") => {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                (true, p) if p.ends_with("/Repair%20and%20Diagnosis/") => TREE_PAGE,
+                (true, p) if p.ends_with("Bushing/") => FOLDER,
+                (true, _) => CHARM_PAGE,
             };
-            ([(axum::http::header::CONTENT_TYPE, "text/html")], html)
+            ([(axum::http::header::CONTENT_TYPE, "text/html")], html).into_response()
         }
     }))
     .await
@@ -262,7 +283,8 @@ impl Harness {
         kb.embed_missing().await.unwrap();
         log.lock().unwrap().clear();
         let manual_hits = Arc::new(AtomicUsize::new(0));
-        let manual_site = mock_manual(manual_hits.clone()).await;
+        let charm = Arc::new(AtomicBool::new(false));
+        let manual_site = mock_manual(manual_hits.clone(), charm.clone()).await;
         let buyer = buyer::routes_with(
             kb.clone(),
             Some(agents.clone()),
@@ -285,6 +307,7 @@ impl Harness {
             log,
             client: reqwest::Client::new(),
             manual_hits,
+            charm,
             _dirs: (research, store),
         }
     }
@@ -551,6 +574,75 @@ async fn a_repair_guide_follows_the_manual_page_with_its_figures_and_reads_the_s
     assert_eq!(
         opened["repair_guides"][0]["guide"]["pages"][0]["steps"][0]["text"],
         "Remove the wheel."
+    );
+}
+
+#[tokio::test]
+async fn a_charm_manual_is_searched_again_read_through_its_tree_and_folders_and_skips_a_missing_page()
+ {
+    let h = Harness::start("json", false).await;
+    h.charm.store(true, Ordering::SeqCst);
+    let r: Value = h
+        .client
+        .post(format!("{}/api/buyer/posting-copy", h.base))
+        .header(
+            "x-posting-url",
+            "https://www.willhaben.at/iad/gebrauchtwagen/d/auto/fixture-9000000000000001/",
+        )
+        .body(include_str!("../tests/fixtures/willhaben-synthetic.html"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let saved = h.ok("/api/buyer/cars", json!({"review": r["id"]})).await;
+    let id = saved["saved"]["id"].as_str().unwrap().to_owned();
+    let calls = h.calls().len();
+    let car = h
+        .ok(
+            &format!("/api/buyer/cars/{id}/repair"),
+            json!({"topic": "Querlenker vorne links"}),
+        )
+        .await;
+    let guide = &car["repair_guides"][0]["guide"];
+    assert_eq!(
+        guide["manual"]["title"],
+        "2010 Volkswagen GTI (5K1) L4-2.0L Turbo (CBFA)"
+    );
+    assert_eq!(
+        guide["terms"],
+        json!(["wishbone", "control arm", "removing"]),
+        "the first words found nothing, so the model searched again"
+    );
+    let terms: Vec<Value> = h.calls()[calls..]
+        .iter()
+        .filter(|c| {
+            c["messages"]
+                .to_string()
+                .contains("Turn a car buyer's repair topic")
+        })
+        .map(|c| user_payload(c)["tried"].clone())
+        .collect();
+    assert_eq!(terms, [json!([]), json!(["wishbone"])]);
+    let pages = guide["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 1, "the missing page is skipped");
+    assert_eq!(
+        pages[0]["path"],
+        "Steering and Suspension / Suspension / Control Arm / Control Arm Bushing / Service and Repair",
+        "the folder page's only link is followed"
+    );
+    let steps = pages[0]["steps"].as_array().unwrap();
+    assert_eq!(steps[2]["text"], "Tube (T10219/1)");
+    assert_eq!(steps[3]["text"], "Remove the nuts - arrows -.");
+    assert_eq!(
+        steps[3]["images"][0]["src"],
+        "https://manual.example/images/IMP68Q313/euro641/1062989475/"
+    );
+    assert_eq!(
+        h.manual_hits.load(Ordering::SeqCst),
+        5,
+        "single page (404), tree, folder, procedure, missing page (404)"
     );
 }
 
