@@ -161,6 +161,7 @@ pub fn routes_with(
         .route("/api/buyer/cars/{id}/parts", post(garage::fit))
         .route("/api/buyer/cars/{id}/parts/ask", post(garage::ask))
         .route("/api/buyer/cars/{id}/repair", post(garage::repair))
+        .route("/api/buyer/cars/{id}/vin", post(garage::set_vin))
         .route("/research/{doc}/{section}", get(passage))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .route(
@@ -326,6 +327,8 @@ struct Review {
     parts: usize,
     /// The model's workshop manual (all topics), from the parts table.
     manual: Option<String>,
+    /// The posting's VIN with its decode, if the posting shows one.
+    vin: Option<Value>,
     /// Handle for saving this review.
     id: String,
 }
@@ -736,6 +739,7 @@ async fn build_review(
         Some(g) => b.kb.parts(&g.id).await.map_err(storage_failure)?,
         None => vec![],
     };
+    let vin = said("vin").map(|v| crate::vin::view(v, "posting", year));
     let review = Review {
         sample,
         posting: provenance,
@@ -765,6 +769,7 @@ async fn build_review(
         ai: b.agents.is_some(),
         parts: rows.len(),
         manual: garage::manual_link(&rows),
+        vin,
         id: format!(
             "{:x}-{:x}",
             std::time::SystemTime::now()

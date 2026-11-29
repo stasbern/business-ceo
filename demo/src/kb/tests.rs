@@ -274,12 +274,23 @@ async fn a_saved_car_keeps_its_review_and_facts_and_one_posting_stays_one_car() 
     again["ask_cents"] = json!(900000);
     again["facts"] =
         json!([{"field": "km", "value": "168000", "quote": "168000 km", "label": "sourced"}]);
+    kb.set_buyer_fact(&key, "vin", Some("WVWZZZAUZGW123456"))
+        .await
+        .unwrap();
     assert_eq!(kb.save_car(&again, Some("1")).await.unwrap(), key);
     let car = kb.car(&key).await.unwrap().unwrap();
     assert_eq!(
         (car.car["ask_cents"].as_i64(), car.facts.len()),
-        (Some(900000), 1)
+        (Some(900000), 2)
     );
+    assert!(
+        car.facts
+            .iter()
+            .any(|f| f["label"] == "buyer" && f["value"] == "WVWZZZAUZGW123456"),
+        "what the buyer entered survives saving the posting again"
+    );
+    kb.set_buyer_fact(&key, "vin", None).await.unwrap();
+    assert_eq!(kb.car(&key).await.unwrap().unwrap().facts.len(), 1);
     assert_eq!(car.parts[0]["row"]["part"], "Oil filter");
     assert_eq!(car.answers[0]["question"], "oil filter");
     let other = kb.save_car(&review, None).await.unwrap();

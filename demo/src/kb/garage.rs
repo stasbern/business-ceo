@@ -98,7 +98,7 @@ impl Kb {
                 "BEGIN TRANSACTION;
                  LET $car = type::record('car', $k);
                  UPSERT $car CONTENT object::extend($c, {{ guide: {link} }});
-                 DELETE car_fact WHERE car = $car;
+                 DELETE car_fact WHERE car = $car AND label != 'buyer';
                  FOR $f IN $facts {{ CREATE car_fact CONTENT object::extend($f, {{ car: $car }}); }};
                  COMMIT TRANSACTION;"
             ))
@@ -169,6 +169,28 @@ impl Kb {
             .await?;
         let gone: Vec<Value> = res.take(5)?;
         Ok(!gone.is_empty())
+    }
+
+    /// A fact the buyer entered (e.g. the VIN), kept across re-saves; `None` removes it.
+    pub async fn set_buyer_fact(&self, key: &str, field: &str, value: Option<&str>) -> Result<()> {
+        let _write = self.cars.lock().await;
+        self.db
+            .query(
+                "BEGIN TRANSACTION;
+                 LET $car = type::record('car', $k);
+                 DELETE car_fact WHERE car = $car AND label = 'buyer' AND field = $f;
+                 IF $v != NONE { CREATE car_fact CONTENT { car: $car, n: 1000, field: $f, value: $v, label: 'buyer' } };
+                 UPDATE $car SET updated_at = $now;
+                 COMMIT TRANSACTION;",
+            )
+            .bind(("k", key.to_owned()))
+            .bind(("f", field.to_owned()))
+            .bind(("v", value.map(str::to_owned)))
+            .bind(("now", now()))
+            .await?
+            .check()
+            .context("Cannot store the fact")?;
+        Ok(())
     }
 
     /// Replace the car's fitting parts: (part key, why) in display order.

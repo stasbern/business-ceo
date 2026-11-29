@@ -12,12 +12,19 @@ function cite(path, text = 'Read the source') {
   a.rel = 'noopener';
   return a;
 }
-function btn(text, fn) {
+function btn(text, fn, cls) {
   const b = item('button', text);
   b.type = 'button';
   b.onclick = fn;
+  if (cls) b.className = cls;
   return b;
 }
+function badge(text, kind) {
+  const s = item('span', text);
+  s.className = `badge${kind ? ' ' + kind : ''}`;
+  return s;
+}
+const cap = s => s ? s[0].toUpperCase() + s.slice(1) : s;
 const eur = c => new Intl.NumberFormat('en-IE', {style: 'currency', currency: 'EUR', minimumFractionDigits: c % 100 ? 2 : 0, maximumFractionDigits: 2}).format(c / 100);
 const num = n => n.toLocaleString('en-IE');
 async function post(path, body, signal) {
@@ -111,18 +118,21 @@ async function loadGarage() {
     const ul = el('garage');
     ul.replaceChildren();
     for (const c of cars) {
-      const li = item('li', '');
-      const facts = [c.year, c.km != null && `${num(c.km)} km`, c.ask_cents != null && `${eur(c.ask_cents)} asking`].filter(Boolean).join(' · ');
+      const li = item('li', ''), actions = item('div', '');
+      const facts = [!c.summary?.includes(String(c.year)) && c.year, c.km != null && `${num(c.km)} km`, c.ask_cents != null && `${eur(c.ask_cents)} asking`].filter(Boolean).join(' · ');
       li.append(item('strong', c.title), item('small', [c.summary, facts].filter(Boolean).join(' — ')), item('small', `Saved ${when(c.updated_at)}${c.sample ? ' · illustrative example' : ''}`));
-      li.append(btn('Open', () => openCar(c.key)));
-      if (c.url) li.append(ext(c.url, 'Posting'), ' ');
-      li.append(btn('Delete', () => deleteCar(c.key, c.title)));
+      actions.className = 'actions';
+      actions.append(btn('Open', () => openCar(c.key)));
+      if (c.url) actions.append(ext(c.url, 'Posting ↗'));
+      actions.append(btn('Delete', () => deleteCar(c.key, c.title), 'quiet'));
+      li.append(actions);
       ul.append(li);
     }
-    el('garage-box').hidden = !cars.length;
+    el('garage-empty').hidden = cars.length > 0;
+    el('garage-count').textContent = cars.length ? `${cars.length} car${cars.length === 1 ? '' : 's'}` : '';
+    el('garage-box').classList.toggle('is-empty', !cars.length);
   } catch (e) {
     el('garage-status').textContent = e.message;
-    el('garage-box').hidden = false;
   }
 }
 async function openCar(key) {
@@ -161,8 +171,9 @@ async function saveCar(r) {
   try {
     const s = await post('/api/buyer/cars', {review: r.id});
     if (active !== r) return false;
-    for (const k of ['saved', 'known_parts', 'part_answers', 'repair_guides', 'manual', 'parts']) r[k] = s[k];
+    adopt(r, s);
     renderSave(r);
+    renderVin(r);
     renderParts(r);
     return true;
   } catch (e) {
@@ -172,6 +183,69 @@ async function saveCar(r) {
   }
 }
 el('save').onclick = () => saveCar(active);
+// What a saved car's answer replaces in the page's copy of the review.
+function adopt(r, s) {
+  for (const k of ['saved', 'known_parts', 'part_answers', 'repair_guides', 'manual', 'parts', 'vin', 'facts']) r[k] = s[k];
+}
+const VIN_RULE = 'A VIN has 17 letters and digits, never I, O or Q. It is field E on the Zulassungsschein and under the windscreen.';
+function renderVin(r) {
+  const v = r.vin, d = v?.decoded, note = el('vin-note'), can = !!(r.saved || r.id);
+  el('vin').value = v?.value || '';
+  el('vin').disabled = el('vin-save').disabled = !can;
+  el('vin-save').textContent = r.saved ? 'Save VIN' : 'Save car and VIN';
+  note.replaceChildren();
+  if (d) {
+    note.append(item('small', [v.source === 'buyer' ? 'Entered by you' : 'From the posting', d.maker || `maker code ${d.wmi}`, d.model_year && `model year ${d.model_year}`, `platform ${d.platform}`, `plant ${d.plant}`].filter(Boolean).join(' · ')));
+    if (d.model_year && r.year && Math.abs(d.model_year - r.year) > 1) {
+      const w = item('p', `The VIN says model year ${d.model_year}, the posting says first registration ${r.year}. Check the Typenschein before you go further.`);
+      w.className = 'warn';
+      note.append(w);
+    }
+  }
+  note.append(item('small', !can
+    ? 'Review the posting again to save it with a VIN.'
+    : !r.saved
+      ? 'Saving the VIN also saves this car. The parts assistant and repair guides then use it.'
+      : v
+        ? `The parts assistant and repair guides use this VIN.${r.known_parts?.length ? ' Press “Find known parts” again to refit with it.' : ''}`
+        : 'Add the VIN so the parts assistant can tell engine, gearbox and model year apart.'));
+}
+el('vin-form').onsubmit = async e => {
+  e.preventDefault();
+  const r = active, vin = el('vin').value.replace(/[\s-]/g, '').toUpperCase();
+  if (vin && !/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)) {
+    const w = item('p', VIN_RULE);
+    w.className = 'warn';
+    el('vin-note').replaceChildren(w);
+    el('vin').focus();
+    return;
+  }
+  el('vin-save').disabled = true;
+  if (!r.saved && !(r.id && await saveCar(r))) {
+    el('vin-save').disabled = false;
+    return;
+  }
+  try {
+    const s = await post(`/api/buyer/cars/${encodeURIComponent(r.saved.id)}/vin`, {vin});
+    if (active !== r) return;
+    adopt(r, s);
+    renderVin(r);
+    renderFacts(r);
+    renderParts(r);
+    el('d-vin').value = r.vin?.value || '';
+    el('vin-note').prepend(item('strong', vin ? 'VIN saved.' : 'VIN removed.'));
+  } catch (e) {
+    if (active !== r) return;
+    el('vin-note').replaceChildren(item('p', e.message));
+    el('vin-save').disabled = false;
+  }
+};
+for (const a of document.querySelectorAll('.jump a')) a.onclick = e => {
+  e.preventDefault();
+  const t = el(a.hash.slice(1));
+  if (t.tagName === 'DETAILS') t.open = true;
+  t.scrollIntoView({behavior: 'smooth', block: 'start'});
+};
 function partCard(p, extra) {
   const li = item('li', '');
   if (p.image_url) {
@@ -202,10 +276,18 @@ function listBlock(title, items, lang) {
   d.append(item('strong', title), ul);
   return d;
 }
-function answerCard(a) {
-  const x = a.answer || {}, box = item('div', '');
-  box.className = 'answer';
-  box.append(item('h3', x.part || a.question), item('small', `Asked “${a.question}” · ${when(a.asked_at)} · ${a.model}`));
+function fold(cls, open, ...summary) {
+  const d = item('details', ''), s = item('summary', '');
+  d.className = cls;
+  d.open = open;
+  s.append(...summary);
+  d.append(s);
+  return d;
+}
+function answerCard(a, open) {
+  const x = a.answer || {}, n = x.candidates?.length || 0;
+  const box = fold('answer', open, item('span', cap(x.part || a.question)), badge(n ? `${n} part number${n === 1 ? '' : 's'}` : 'no number in the table', n ? 'ok' : ''));
+  box.append(item('small', `Asked “${a.question}” · ${when(a.asked_at)} · ${a.model}`));
   for (const [label, text] of [['VIN', x.vin], ['Catalogue group', x.catalog_group]]) if (text) box.append(item('p', `${label}: ${text}`));
   if (x.candidates?.length) {
     const ul = item('ul', '');
@@ -231,14 +313,26 @@ function picture(src, alt) {
   return a;
 }
 const videos = (r, topic) => `https://www.youtube.com/results?search_query=${encodeURIComponent(`${r.car || r.title} ${topic} repair`)}`;
-function guideCard(g) {
-  const x = g.guide || {}, s = x.summary || {}, box = item('div', '');
-  box.className = 'guide';
-  box.append(item('h3', `Repair guide: ${g.topic}`), item('small', `${when(g.asked_at)} · ${g.model}${x.manual?.title ? ' · manual: ' + x.manual.title : ''}`));
+const JOB = {
+  diy: ['Home job', 'Doable at home with basic hand tools.'],
+  workshop: ['Workshop job', 'Plan for a workshop: the manual calls for equipment most driveways lack.'],
+};
+function guideCard(g, open) {
+  const x = g.guide || {}, s = x.summary || {}, job = JOB[s.difficulty];
+  const box = fold('guide', open, item('span', cap(g.topic)), job ? badge(job[0], s.difficulty) : badge(x.pages?.length ? 'manual steps' : 'no manual page'));
+  if (job) {
+    const c = item('div', '');
+    c.className = `callout ${s.difficulty}`;
+    c.append(item('strong', `${job[0]} — ${job[1]}`));
+    if (s.difficulty_why) c.append(item('p', s.difficulty_why));
+    if (s.tools?.length) c.append(item('small', `Special tools and parts named: ${s.tools.join(', ')}`));
+    box.append(c);
+  }
+  box.append(item('small', `${when(g.asked_at)} · ${g.model}${x.manual?.title ? ' · manual: ' + x.manual.title : ''}`));
   if (s.overview) box.append(item('p', s.overview));
   if (s.matches_car) box.append(item('small', `Manual vs. this car: ${s.matches_car}`));
-  if (s.difficulty) box.append(item('small', s.difficulty === 'diy' ? 'Doable at home with basic tools.' : 'Needs a workshop or special tools.'));
-  box.append(listBlock('Special tools and parts named in the manual', s.tools), listBlock('Cautions and torque values', s.cautions));
+  if (!job) box.append(listBlock('Special tools and parts named in the manual', s.tools));
+  box.append(listBlock('Cautions and torque values', s.cautions));
   if (!x.pages?.length) box.append(item('p', 'No matching procedure in this workshop manual. Try the manual link or the video search below.'));
   for (const p of x.pages || []) {
     const sec = item('section', '');
@@ -270,17 +364,24 @@ function renderParts(r) {
   el('manual-link').replaceChildren(...(r.manual ? [ext(r.manual, 'Workshop manual for this model (all topics)')] : []));
   el('fit-parts').disabled = !ready || !r.parts;
   for (const c of el('ask-part').elements) c.disabled = !ready;
-  const known = el('known-parts');
-  known.replaceChildren(...(r.known_parts || []).map(p => partCard(p, p.why && `Why: ${p.why}`)));
-  el('part-answers').replaceChildren(...(r.part_answers || []).slice().reverse().map(a => {
-    const card = answerCard(a);
-    if (ready && r.manual && !(r.repair_guides || []).some(g => g.topic === a.question)) {
-      card.append(btn('Step-by-step from the workshop manual', () => repairCall(a.question)));
+  const known = r.known_parts || [];
+  el('known-parts').replaceChildren(...known.map(p => partCard(p, p.why && `Why: ${p.why}`)));
+  el('known-box').hidden = !known.length;
+  el('known-summary').textContent = `${known.length} known part${known.length === 1 ? '' : 's'} fit this car`;
+  const asked = (r.part_answers || []).slice().reverse(), guides = (r.repair_guides || []).slice().reverse();
+  el('answers-title').hidden = !asked.length;
+  el('guides-title').hidden = !guides.length;
+  el('part-answers').replaceChildren(...asked.map((a, i) => {
+    const card = answerCard(a, i === 0 && !guides.some(g => g.topic === a.question));
+    const links = item('p', '');
+    if (ready && r.manual && !guides.some(g => g.topic === a.question)) {
+      links.append(btn('Step-by-step from the workshop manual', () => repairCall(a.question)));
     }
-    card.append(' ', ext(videos(r, a.question), 'How-to videos'));
+    links.append(' ', ext(videos(r, a.question), 'How-to videos'));
+    card.append(links);
     return card;
   }));
-  el('repair-guides').replaceChildren(...(r.repair_guides || []).slice().reverse().map(guideCard));
+  el('repair-guides').replaceChildren(...guides.map((g, i) => guideCard(g, i === 0)));
 }
 async function partsCall(path, body, waiting) {
   const r = active;
@@ -290,7 +391,7 @@ async function partsCall(path, body, waiting) {
   try {
     const s = await post(`/api/buyer/cars/${encodeURIComponent(r.saved.id)}${path}`, body);
     if (active !== r) return;
-    for (const k of ['saved', 'known_parts', 'part_answers', 'repair_guides', 'manual', 'parts']) r[k] = s[k];
+    adopt(r, s);
     el('parts-status').textContent = '';
     return true;
   } catch (e) {
@@ -341,10 +442,7 @@ function render(r) {
   el('research').open = false;
   el('reader').textContent = r.reader;
   el('raw').textContent = r.listing;
-  el('facts').replaceChildren();
-  for (const f of (r.facts || []).filter(f => f.label === 'sourced')) {
-    el('facts').append(item('small', `${f.field.replaceAll('_', ' ')}: ${f.value} · “${f.quote}”`));
-  }
+  renderFacts(r);
   renderApplies(r);
   el('notes').replaceChildren(item('small', 'Owner-supplied research, not a workshop diagnosis. Open a source to see its exact section and line.'));
   el('tip').textContent = '';
@@ -359,8 +457,13 @@ function render(r) {
   startChecklist();
   updateNote();
   renderSave(r);
+  renderVin(r);
   renderParts(r);
   el('parts-status').textContent = '';
+}
+function renderFacts(r) {
+  el('facts').replaceChildren(...(r.facts || []).filter(f => f.label === 'sourced' || f.label === 'buyer').map(f =>
+    item('small', `${f.field.replaceAll('_', ' ')}: ${f.value} · ${f.label === 'buyer' ? 'entered by you' : `“${f.quote}”`}`)));
 }
 function renderApplies(r) {
   const box = el('applies');
@@ -370,14 +473,16 @@ function renderApplies(r) {
     box.append(item('p', r.applies_note || (r.guide ? 'The model found no known fault or walk-away row in the guide that applies to this car.' : 'No guide covers this car, so no known faults are listed.')));
     return;
   }
-  const ul = item('ul', '');
   for (const a of r.applies) {
-    const li = item('li', '');
-    li.append(item('strong', a.title), ' ', item('span', `${a.detail}${a.label ? ' · ' + a.label : ''}`), ' ', cite(a.source, 'Source'));
-    if (a.addressed) li.append(item('small', `The posting mentions: “${a.addressed}”. Ask for the invoice.`));
-    ul.append(li);
+    const d = fold('finding', false, item('span', a.title), badge(a.kind === 'verdict' ? 'walk-away check' : 'known fault', a.kind === 'verdict' ? 'workshop' : ''));
+    if (a.addressed) d.querySelector('summary').append(badge('posting mentions it', 'ok'));
+    d.append(item('p', a.detail));
+    if (a.label) d.append(item('small', a.label));
+    if (a.addressed) d.append(item('small', `The posting mentions: “${a.addressed}”. Ask for the invoice.`));
+    d.append(cite(a.source, 'Source in the buying guide'));
+    box.append(d);
   }
-  box.append(ul, item('small', 'Chosen by the chat model from the guide for this engine, gearbox and year. A guide finding is a risk to check, not a fault in this car.'));
+  box.append(item('small', 'Chosen by the chat model from the guide for this engine, gearbox and year. A guide finding is a risk to check, not a fault in this car. Open one for details.'));
 }
 el('copy').onclick = async () => {
   try {

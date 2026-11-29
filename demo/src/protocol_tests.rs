@@ -138,7 +138,7 @@ async fn mock_chat(
                 .contains("Remove the wheel.")
         );
         json!({"overview": "Unbolt and swap the arm.", "matches_car": "The manual is a GTI petrol; the suspension is shared.",
-            "tools": [":T10149", "Hydraulic lift XYZ"], "cautions": ["Bolt 70 Nm + 90°"], "difficulty": "workshop"})
+            "tools": [":T10149", "Hydraulic lift XYZ"], "cautions": ["Bolt 70 Nm + 90°"], "difficulty": "workshop", "difficulty_why": "Needs a lift and the special tool T10149."})
     } else {
         let p = &input["passages"][0];
         if text.contains("WRONG_SOURCE") {
@@ -396,6 +396,43 @@ async fn a_saved_car_gets_fitting_parts_and_playbook_answers_with_table_numbers_
         "one posting stays one car"
     );
     assert_eq!(again["known_parts"].as_array().unwrap().len(), 1);
+
+    let vin = format!("/api/buyer/cars/{id}/vin");
+    assert_eq!(
+        h.post(&vin, json!({"vin": "WVWZZZAUZGO123456"}))
+            .await
+            .status(),
+        400
+    );
+    let entered = h.ok(&vin, json!({"vin": "wvw zzz au zgw 123456"})).await;
+    assert_eq!(entered["vin"]["value"], "WVWZZZAUZGW123456");
+    assert_eq!(entered["vin"]["source"], "buyer");
+    assert_eq!(entered["vin"]["decoded"]["maker"], "Volkswagen");
+    assert_eq!(entered["vin"]["decoded"]["platform"], "AU");
+    h.ok(
+        &format!("/api/buyer/cars/{id}/parts/ask"),
+        json!({"question": "oil filter"}),
+    )
+    .await;
+    let asked = h.calls().last().unwrap().to_string();
+    assert!(
+        asked.contains("WVWZZZAUZGW123456") && asked.contains("vin_decoded"),
+        "the parts playbook gets the buyer's VIN and its decode"
+    );
+    let resaved = h.ok("/api/buyer/cars", json!({"review": r["id"]})).await;
+    assert_eq!(
+        resaved["vin"]["source"], "buyer",
+        "saving again keeps the VIN"
+    );
+    let cleared = h.ok(&vin, json!({"vin": " "})).await;
+    assert_ne!(cleared["vin"]["source"], "buyer");
+    assert_eq!(
+        h.post("/api/buyer/cars/nope/vin", json!({"vin": ""}))
+            .await
+            .status(),
+        404
+    );
+
     let list: Vec<Value> = h.get("/api/buyer/cars").await.json().await.unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0]["key"], id.as_str());
@@ -405,7 +442,7 @@ async fn a_saved_car_gets_fitting_parts_and_playbook_answers_with_table_numbers_
         .json()
         .await
         .unwrap();
-    assert_eq!(opened["part_answers"].as_array().unwrap().len(), 1);
+    assert_eq!(opened["part_answers"].as_array().unwrap().len(), 2);
 
     let del = h
         .client
@@ -489,6 +526,10 @@ async fn a_repair_guide_follows_the_manual_page_with_its_figures_and_reads_the_s
         "tools must be named in the pages"
     );
     assert_eq!(guide["summary"]["difficulty"], "workshop");
+    assert_eq!(
+        guide["summary"]["difficulty_why"],
+        "Needs a lift and the special tool T10149."
+    );
     assert_eq!(
         h.manual_hits.load(Ordering::SeqCst),
         2,

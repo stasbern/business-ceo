@@ -41,7 +41,7 @@ function initDraft(r) {
   el('d-model').value = [sourced(r, 'model'), sourced(r, 'version')].filter(Boolean).join(' ').slice(0, 75);
   el('d-reg').value = sourced(r, 'first_registration') || r.year || '';
   el('d-km').value = r.km ?? '';
-  el('d-vin').value = sourced(r, 'vin');
+  el('d-vin').value = r.vin?.value || sourced(r, 'vin');
 }
 function addDefect(what = '', proof = '', check = null) {
   if (el('defects').children.length >= 8) return null;

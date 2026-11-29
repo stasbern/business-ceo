@@ -10,6 +10,7 @@ mod model_guides;
 mod protocol_tests;
 mod rag;
 mod seller;
+mod vin;
 
 use ai::{Agents, connect, setting};
 use anyhow::{Context, Result};

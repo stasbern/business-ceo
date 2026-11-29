@@ -32,6 +32,33 @@ pub(super) struct Ask {
 pub(super) struct Repair {
     topic: String,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Vin {
+    vin: String,
+}
+
+/// The buyer's VIN for a saved car; an empty value removes it. Parts and repair work use it.
+pub(super) async fn set_vin(
+    State(b): State<Arc<Buyer>>,
+    Path(key): Path<String>,
+    Json(v): Json<Vin>,
+) -> Result<Json<Value>, Failure> {
+    load(&b, &key).await?;
+    let vin = match v.vin.trim() {
+        "" => None,
+        raw => Some(crate::vin::normalize(raw).ok_or_else(|| {
+            failure(
+                StatusCode::BAD_REQUEST,
+                "A VIN (FIN) has 17 letters and digits, never I, O or Q. It is on the Typenschein and under the windscreen.",
+            )
+        })?),
+    };
+    b.kb.set_buyer_fact(&key, "vin", vin.as_deref())
+        .await
+        .map_err(stored)?;
+    shaped(&b, &key).await
+}
 
 /// The workshop manual the parts table names for this model (its most common link).
 pub(super) fn manual_link(rows: &[PartRow]) -> Option<String> {
@@ -73,13 +100,40 @@ async fn load(b: &Buyer, key: &str) -> Result<StoredCar, Failure> {
     }
     b.kb.car(key).await.map_err(stored)?.ok_or_else(not_found)
 }
+fn field_value(f: &Value) -> Option<(&str, &str)> {
+    Some((f["field"].as_str()?, f["value"].as_str()?))
+}
+/// Facts the models see: what the buyer entered replaces the posting's value for that field.
+fn effective(s: &StoredCar) -> Vec<(&str, &str)> {
+    let buyer: Vec<(&str, &str)> = s
+        .facts
+        .iter()
+        .filter(|f| f["label"] == "buyer")
+        .filter_map(field_value)
+        .collect();
+    s.facts
+        .iter()
+        .filter(|f| f["label"] == "sourced")
+        .filter_map(field_value)
+        .filter(|(field, _)| !buyer.iter().any(|(b, _)| b == field))
+        .chain(buyer.iter().copied())
+        .collect()
+}
 fn car_facts(s: &StoredCar) -> Value {
-    super::car_json(
-        s.facts
-            .iter()
-            .filter(|f| f["label"] == "sourced")
-            .filter_map(|f| Some((f["field"].as_str()?, f["value"].as_str()?))),
-    )
+    let mut car = super::car_json(effective(s));
+    if let Some(v) = vin_info(s).filter(|v| !v["decoded"].is_null()) {
+        car["vin_decoded"] = v["decoded"].clone();
+    }
+    car
+}
+fn vin_info(s: &StoredCar) -> Option<Value> {
+    let entered = s
+        .facts
+        .iter()
+        .any(|f| f["field"] == "vin" && f["label"] == "buyer");
+    let (_, vin) = effective(s).into_iter().find(|(f, _)| *f == "vin")?;
+    let source = if entered { "buyer" } else { "posting" };
+    Some(crate::vin::view(vin, source, s.car["year"].as_i64()))
 }
 fn options(rows: &[PartRow]) -> Vec<PartOption> {
     rows.iter()
@@ -149,6 +203,7 @@ async fn shaped(b: &Buyer, key: &str) -> Result<Json<Value>, Failure> {
         "applies": or_empty(&c["applies"]), "applies_note": c["applies_note"],
         "seller_message": c["seller_message"], "focus": guide.map(|_| "viewing"),
         "ai": b.agents.is_some(), "parts": rows.len(), "manual": manual_link(&rows),
+        "vin": vin_info(&s),
         "known_parts": known, "part_answers": s.answers, "repair_guides": s.guides,
     })))
 }
@@ -255,17 +310,8 @@ pub(super) async fn ask(
         Some(g) => b.kb.parts(g).await.map_err(stored)?,
         None => vec![],
     };
-    // Playbook step 1 by position; the model interprets the codes.
-    let vin = s
-        .facts
-        .iter()
-        .find(|f| f["field"] == "vin" && f["label"] == "sourced")
-        .and_then(|f| f["value"].as_str())
-        .filter(|v| v.len() == 17)
-        .map(|v| {
-            json!({"vin": v, "wmi_1_3": &v[..3], "platform_7_8": &v[6..8],
-                "model_year_10": &v[9..10], "plant_11": &v[10..11]})
-        });
+    // Playbook step 1 by position; the model interprets the maker's codes.
+    let vin = vin_info(&s).map(|v| v["decoded"].clone());
     let answer = agents
         .part_answer(&car_facts(&s), vin, question, &playbook, &options(&rows))
         .await
