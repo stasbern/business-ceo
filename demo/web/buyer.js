@@ -214,7 +214,7 @@ function renderVin(r) {
     : !r.saved
       ? 'Saving the VIN also saves this car. The parts assistant and repair guides then use it.'
       : v
-        ? `The parts assistant and repair guides use this VIN.${r.known_parts?.length ? ' Press “Find known parts” again to refit with it.' : ''}`
+        ? `Used by the parts assistant and repair guides.${r.known_parts?.length ? ' Press “Find known parts” again to refit with it.' : ''}`
         : 'Add the VIN so the parts assistant can tell engine, gearbox and model year apart.'));
 }
 el('vin-form').onsubmit = async e => {
@@ -247,12 +247,27 @@ el('vin-form').onsubmit = async e => {
     el('vin-save').disabled = false;
   }
 };
-for (const a of document.querySelectorAll('.jump a')) a.onclick = e => {
+const jumps = [...document.querySelectorAll('.jump a')];
+for (const a of jumps) a.onclick = e => {
   e.preventDefault();
   const t = el(a.hash.slice(1));
   if (t.tagName === 'DETAILS') t.open = true;
   t.scrollIntoView({behavior: 'smooth', block: 'start'});
 };
+const spy = new IntersectionObserver(entries => {
+  for (const e of entries.filter(e => e.isIntersecting)) {
+    for (const a of jumps) {
+      if (a.hash !== '#' + e.target.id) {
+        a.removeAttribute('aria-current');
+        continue;
+      }
+      a.setAttribute('aria-current', 'location');
+      const nav = a.parentElement;
+      if (nav.scrollWidth > nav.clientWidth) nav.scrollTo({left: a.offsetLeft - nav.clientWidth / 3, behavior: 'smooth'});
+    }
+  }
+}, {rootMargin: '-25% 0px -65% 0px'});
+for (const a of jumps) spy.observe(el(a.hash.slice(1)));
 function partCard(p, extra) {
   const li = item('li', '');
   if (p.image_url) {
@@ -268,6 +283,7 @@ function partCard(p, extra) {
   body.append(item('strong', p.part), item('small', p.job), item('p', `OEM: ${p.oem}`), item('small', `Fits: ${p.fits}${p.label ? ' · ' + p.label : ''}`));
   if (extra) body.append(item('small', extra));
   const links = item('p', '');
+  links.className = 'links';
   for (const s of p.sources || []) links.append(ext(s.url, s.name), ' ');
   if (p.manual_url) links.append(ext(p.manual_url, 'Workshop manual'));
   body.append(links);
@@ -276,6 +292,7 @@ function partCard(p, extra) {
 }
 function listBlock(title, items, lang) {
   const d = item('div', '');
+  d.className = 'list-block';
   if (!items?.length) return d;
   const ul = item('ul', '');
   if (lang) ul.lang = lang;
@@ -381,6 +398,7 @@ function guideCard(g, open) {
     box.append(sec);
   }
   const links = item('p', '');
+  links.className = 'links';
   if (x.youtube) links.append(ext(x.youtube, 'How-to videos on YouTube'), ' ');
   if (x.manual?.url) links.append(ext(x.manual.url, 'Whole workshop manual for this model'));
   box.append(links, item('small', 'Steps and figures are the factory manual’s own, read from LEMON Manuals for this lookup. The manual can be for a sister variant; check the line above before you start.'));
@@ -406,6 +424,7 @@ function renderParts(r) {
   el('part-answers').replaceChildren(...asked.map((a, i) => {
     const card = answerCard(a, i === 0 && !guides.some(g => g.topic === a.question));
     const links = item('p', '');
+    links.className = 'links';
     if (ready && r.manual && !guides.some(g => g.topic === a.question)) {
       links.append(btn('Step-by-step from the workshop manual', () => repairCall(a.question)));
     }
@@ -449,7 +468,7 @@ el('ask-part').onsubmit = async e => {
 };
 loadGarage();
 function render(r) {
-  el('kind').textContent = r.sample ? 'Illustrative listing · buyer review' : 'Your listing · buyer review';
+  el('kind').textContent = r.sample ? 'Illustrative listing' : 'Your listing';
   el('car').textContent = r.title;
   el('specs').textContent = [r.year && `First registered ${r.year}`, r.km != null && `${num(r.km)} km`, r.ask_cents != null && `${eur(r.ask_cents)} asking`].filter(Boolean).join(' · ') || 'No clear registration, mileage or asking price found.';
   el('next').textContent = r.next;
@@ -476,7 +495,7 @@ function render(r) {
   el('raw').textContent = r.listing;
   renderFacts(r);
   renderApplies(r);
-  el('notes').replaceChildren(item('small', 'Owner-supplied research, not a workshop diagnosis. Open a source to see its exact section and line.'));
+  renderNotes(r);
   say(el('tip'), '');
   const src = el('posting-source');
   src.replaceChildren();
@@ -494,8 +513,29 @@ function render(r) {
   say(el('parts-status'), '');
 }
 function renderFacts(r) {
-  el('facts').replaceChildren(...(r.facts || []).filter(f => f.label === 'sourced' || f.label === 'buyer').map(f =>
-    item('small', `${f.field.replaceAll('_', ' ')}: ${f.value} · ${f.label === 'buyer' ? 'entered by you' : `“${f.quote}”`}`)));
+  const dl = document.createElement('dl');
+  dl.className = 'facts';
+  for (const f of (r.facts || []).filter(f => f.label === 'sourced' || f.label === 'buyer')) {
+    const dd = item('dd', f.value);
+    dd.append(item('small', f.label === 'buyer' ? 'entered by you' : `“${f.quote}”`));
+    dl.append(item('dt', cap(f.field.replaceAll('_', ' '))), dd);
+  }
+  el('facts').replaceChildren(dl);
+}
+// The parts of the owner's research this review cites, one link per section.
+function renderNotes(r) {
+  const used = [...new Set([...r.applies, ...r.checks, r.market].filter(x => x?.source).map(x => x.source.split('#')[0]))];
+  const ul = item('ul', '');
+  ul.className = 'source-list';
+  for (const s of used) {
+    const li = item('li', '');
+    li.append(cite(s, cap(s.split('/').pop().replaceAll('-', ' '))));
+    ul.append(li);
+  }
+  el('notes').replaceChildren(
+    item('p', used.length ? 'This review cites these sections of the buying guide for this model.' : 'No buying guide matched this car, so no model research was used.'),
+    ...(used.length ? [ul] : []),
+    item('small', 'Owner-supplied research, not a workshop diagnosis.'));
 }
 function renderApplies(r) {
   const box = el('applies');
