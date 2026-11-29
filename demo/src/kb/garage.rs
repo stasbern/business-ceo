@@ -307,6 +307,27 @@ impl Kb {
         Ok(())
     }
 
+    /// The buyer's saved toolkit, if any.
+    pub async fn toolkit(&self) -> Result<Option<Value>> {
+        let v: Vec<Value> = self
+            .db
+            .query("SELECT VALUE kit FROM toolkit:local")
+            .await?
+            .take(0)?;
+        Ok(v.into_iter().next().filter(|v| v.is_object()))
+    }
+    pub async fn set_toolkit(&self, kit: Value) -> Result<()> {
+        let _write = self.cars.lock().await;
+        self.db
+            .query("UPSERT toolkit:local CONTENT { kit: $k, updated_at: $now };")
+            .bind(("k", kit))
+            .bind(("now", now()))
+            .await?
+            .check()
+            .context("Cannot store the toolkit")?;
+        Ok(())
+    }
+
     /// A manual's table of contents read within the last 30 days: (vehicle, links).
     pub async fn manual_index(&self, url: &str) -> Result<Option<(String, Vec<String>)>> {
         let rows: Vec<Value> = self

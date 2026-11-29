@@ -7,6 +7,13 @@
     <p id="status" role="status" aria-live="polite"></p><button id="cancel" class="back" type="button" hidden>Cancel review</button></div>
     <aside id="garage-box" class="garage-panel" aria-labelledby="garage-title"><div class="panel-head"><h2 id="garage-title">Saved cars</h2><small id="garage-count"></small></div><p id="garage-empty" class="empty" hidden>No saved cars yet. Review a posting, then press <strong>Save this car</strong>. It comes back here with its VIN, parts answers and repair guides.</p><ul id="garage" class="garage"></ul><p id="garage-status" role="status"></p></aside>
     <article class="sample"><div><div class="tag">Illustrative listing</div><h2>Volkswagen Golf VII</h2><p>2016 · 2.0 TDI manual · 165,000 km · Graz · <strong>€9,500</strong> asking</p></div><button id="example" type="button">Review the example Golf →</button></article>
+    <section id="toolkit" class="toolkit" aria-labelledby="toolkit-title"><div class="panel-head"><h2 id="toolkit-title">Your tools</h2><small id="toolkit-count"></small></div>
+      <p class="toolkit-lead">Tick what you have, or add tools from a photo. Repair guides then tell you which tools a job needs that you don’t have.</p>
+      <div id="kits" class="kits"></div>
+      <div class="photo-row"><label class="button secondary" for="tool-photo">Add tools from a photo</label><input id="tool-photo" type="file" accept="image/*" hidden><small id="photo-note"></small></div>
+      <div id="photo-found" class="photo-found" hidden></div>
+      <p id="toolkit-status" role="status" aria-live="polite"></p>
+    </section>
   </section>
   <section id="report" hidden aria-label="Your buyer review"><div class="report-side"><button type="button" class="back" id="again">← Review another listing</button>
     <div class="car-card"><p class="eyebrow" id="kind"></p><h1 id="car" tabindex="-1"></h1><p id="specs" class="specs"></p>

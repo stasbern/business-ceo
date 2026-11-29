@@ -245,3 +245,6 @@ DEFINE FIELD IF NOT EXISTS topic ON repair_guide TYPE string;
 DEFINE FIELD IF NOT EXISTS model ON repair_guide TYPE string;
 DEFINE FIELD IF NOT EXISTS guide ON repair_guide TYPE object FLEXIBLE;
 DEFINE INDEX IF NOT EXISTS repair_guide_car ON repair_guide FIELDS car;
+
+-- The buyer's own tools (one toolkit per workbench): ticked kit tools and additions.
+DEFINE TABLE IF NOT EXISTS toolkit SCHEMALESS;

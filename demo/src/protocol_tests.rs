@@ -156,8 +156,12 @@ async fn mock_chat(
     } else if text.contains("Summarise one repair") {
         let pages = input["pages"].as_str().unwrap();
         assert!(pages.contains("Remove the wheel.") || pages.contains("Remove the nuts"));
+        // With a toolkit, one named tool is missing and one invented tool is not on the list.
+        let missing = input["buyer_tools"]
+            .is_array()
+            .then(|| json!([":T10149", "Laser cannon"]));
         json!({"overview": "Unbolt and swap the arm.", "matches_car": "The manual is a GTI petrol; the suspension is shared.",
-            "tools": [":T10149", "Hydraulic lift XYZ"], "cautions": ["Bolt 70 Nm + 90°"], "difficulty": "workshop", "difficulty_why": "Needs a lift and the special tool T10149."})
+            "tools": [":T10149", "Hydraulic lift XYZ"], "missing_tools": missing, "cautions": ["Bolt 70 Nm + 90°"], "difficulty": "workshop", "difficulty_why": "Needs a lift and the special tool T10149."})
     } else {
         let p = &input["passages"][0];
         if text.contains("WRONG_SOURCE") {
@@ -508,6 +512,33 @@ async fn a_repair_guide_follows_the_manual_page_with_its_figures_and_reads_the_s
     let path = format!("/api/buyer/cars/{id}/repair");
     assert_eq!(h.post(&path, json!({"topic": "x"})).await.status(), 400);
 
+    // The buyer's toolkit: catalogue spellings kept, additions per kit, unknown kits dropped.
+    let kit: Value = h.get("/api/buyer/toolkit").await.json().await.unwrap();
+    assert_eq!(kit["tiers"].as_array().unwrap().len(), 3);
+    assert_eq!(kit["have"], json!([]));
+    assert_eq!(kit["photo"], Value::Null, "no vision model configured");
+    let saved = h
+        .client
+        .put(format!("{}/api/buyer/toolkit", h.base))
+        .json(
+            &json!({"have": ["hammer", "Axle stands (jack stands), pair", "Warp drive"],
+                      "custom": {"advanced": ["Brake cleaner spray"], "moon": ["Rover"]}}),
+        )
+        .send()
+        .await
+        .unwrap();
+    let saved: Value = saved.json().await.unwrap();
+    assert_eq!(
+        saved["have"],
+        json!(["Hammer", "Axle stands (jack stands), pair"])
+    );
+    assert_eq!(saved["custom"]["advanced"], json!(["Brake cleaner spray"]));
+    assert_eq!(
+        h.post("/api/buyer/toolkit/photo", json!({})).await.status(),
+        503,
+        "a photo needs a vision model"
+    );
+
     let car = h
         .ok(&path, json!({"topic": "Querlenker vorne links"}))
         .await;
@@ -554,6 +585,11 @@ async fn a_repair_guide_follows_the_manual_page_with_its_figures_and_reads_the_s
         guide["summary"]["tools"],
         json!([":T10149"]),
         "tools must be named in the pages"
+    );
+    assert_eq!(
+        guide["summary"]["missing_tools"],
+        json!([":T10149"]),
+        "only named tools the toolkit lacks"
     );
     assert_eq!(guide["summary"]["difficulty"], "workshop");
     assert_eq!(

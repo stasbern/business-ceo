@@ -5,6 +5,7 @@ mod garage;
 mod posting;
 #[cfg(test)]
 pub(crate) mod tests;
+mod toolkit;
 
 use super::{Failure, failure};
 use crate::{
@@ -46,6 +47,7 @@ struct Buyer {
     blank: blank::Blank,
     recent: Mutex<VecDeque<(String, Value)>>,
     manuals: crate::manual::Site,
+    vision: Option<toolkit::Vision>,
 }
 impl Buyer {
     fn remember(&self, id: String, review: Value) {
@@ -91,6 +93,17 @@ pub fn routes_with(
 ) -> Router {
     let postings = posting::Importer::configured();
     eprintln!("{}", postings.describe());
+    let vision = toolkit::Vision::configured().unwrap_or_else(|e| {
+        eprintln!("Toolkit photos: off ({e:#})");
+        None
+    });
+    eprintln!(
+        "{}",
+        vision.as_ref().map_or_else(
+            || "Toolkit photos: off (set VISION_MODEL, e.g. deepseek-flash, to recognise tools in a photo).".to_owned(),
+            toolkit::Vision::describe
+        )
+    );
     let b = Arc::new(Buyer {
         kb,
         agents,
@@ -98,6 +111,7 @@ pub fn routes_with(
         blank: blank::Blank::default(),
         recent: Mutex::default(),
         manuals,
+        vision,
     });
     Router::new()
         .route(
@@ -163,7 +177,12 @@ pub fn routes_with(
         .route("/api/buyer/cars/{id}/repair", post(garage::repair))
         .route("/api/buyer/cars/{id}/vin", post(garage::set_vin))
         .route("/research/{doc}/{section}", get(passage))
+        .route("/api/buyer/toolkit", get(toolkit::get).put(toolkit::put))
         .layer(DefaultBodyLimit::max(64 * 1024))
+        .route(
+            "/api/buyer/toolkit/photo",
+            post(toolkit::photo).layer(DefaultBodyLimit::max(toolkit::MAX_PHOTO)),
+        )
         .route(
             "/api/buyer/posting-copy",
             post(posting_copy).layer(DefaultBodyLimit::max(posting::MAX_BYTES)),

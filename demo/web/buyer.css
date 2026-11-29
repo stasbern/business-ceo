@@ -24,3 +24,28 @@ details.finding,details.answer,details.guide,details.fold{margin:10px 0}#report 
 @media(max-width:500px){.facts{grid-template-columns:1fr;gap:2px}.facts dd{margin-bottom:8px}.car-card{padding:16px}}
 .links{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;margin:12px 0}.links a{margin:0}.links button{margin:0}.list-block:empty{display:none}.list-block{margin:14px 0}.list-block strong{display:block;margin-bottom:2px}.list-block ul{margin:4px 0}details.guide>small,details.answer>small{margin:8px 0}details.guide>p,details.answer>p{margin:10px 0}.guide section{margin:18px 0 8px;padding-top:14px;border-top:1px solid var(--line)}.guide h4{margin:0 0 2px;font-size:1.02rem}
 @media(min-width:1100px){#report{display:grid;grid-template-columns:minmax(300px,340px) minmax(0,1fr);column-gap:clamp(32px,3.5vw,56px);align-items:start;max-width:1280px;padding:32px clamp(24px,3vw,48px) 56px}.report-side{display:block;align-self:stretch}.report-main{max-width:820px}#report .panel{scroll-margin-top:24px}.jump{position:sticky;top:24px;flex-direction:column;overflow:visible;gap:2px;padding:4px 0;margin:0;background:none;backdrop-filter:none;border:0}.jump a{padding:8px 12px;background:none;border-left:3px solid transparent;border-radius:0 8px 8px 0;color:var(--muted);font-size:.93rem}.jump a:hover{background:#e8efe7;color:var(--green)}.jump a[aria-current]{background:#e3ede0;color:var(--green);border-left-color:var(--green)}}
+
+/* Your tools, on the entry page */
+.landing>.toolkit{order:4}
+.toolkit{background:#fff;border:1px solid var(--line);border-radius:16px;padding:16px 18px;margin:16px 0;box-shadow:0 4px 14px #253c2510}
+.toolkit-lead{color:var(--muted);margin:6px 0 12px}
+.kits{display:grid;gap:12px}
+.kit{border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:#fbfbf8}
+.kit summary{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px}
+.kit summary small{display:inline}
+.kit>p{margin:6px 0 8px;color:var(--muted);font-size:.92rem}
+.kit ul{list-style:none;padding:0;margin:6px 0;display:grid;gap:2px 16px;grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+.kit li label{display:flex;gap:8px;align-items:flex-start;font-weight:450;margin:3px 0;cursor:pointer}
+.kit li input{margin-top:5px}
+.kit .mine button{margin:0 0 0 6px;padding:0 6px;background:none;color:var(--muted);font-weight:500}
+.kit .whole{margin:4px 0 8px}
+.kit form{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 4px}
+.kit form input{flex:1 1 220px;border:1px solid #aebdb1;border-radius:6px;padding:.5rem;font:inherit}
+.kit form button{margin:0}
+.photo-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:12px 0 4px}
+label.button{display:inline-block;border-radius:7px;padding:11px 17px;font:650 .96rem system-ui;cursor:pointer;margin:0}
+label.button.secondary{color:var(--green);background:#e8efe7}
+.photo-found{border:1px dashed #9db3a3;border-radius:12px;padding:10px 14px;margin:8px 0}
+.photo-found ul{list-style:none;padding:0;margin:6px 0}
+.photo-found li label{display:flex;gap:8px;align-items:center;font-weight:450;margin:3px 0}
+@media(min-width:900px){.landing{grid-template-areas:"hero garage" "sample garage" "tools tools"}.landing>.toolkit{grid-area:tools}.kits{grid-template-columns:repeat(3,minmax(0,1fr))}}

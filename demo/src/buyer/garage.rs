@@ -608,7 +608,16 @@ pub(super) async fn repair(
         None
     } else {
         match agents
-            .repair_summary(&car, topic, &index.title, &text)
+            .repair_summary(
+                &car,
+                topic,
+                &index.title,
+                &text,
+                &super::toolkit::load(&b)
+                    .await
+                    .map(|k| k.names())
+                    .unwrap_or_default(),
+            )
             .await
         {
             Ok(s) => Some(s),

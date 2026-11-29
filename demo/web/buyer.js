@@ -390,6 +390,14 @@ function guideCard(g, open) {
     if (s.tools?.length) c.append(item('small', `Special tools and parts named: ${s.tools.join(', ')}`));
     box.append(c);
   }
+  // Against the buyer's saved toolkit: absent when they had none when the guide was made.
+  if (Array.isArray(s.missing_tools) && s.tools?.length) {
+    const m = s.missing_tools, note = item('p', m.length
+      ? `Not in your toolkit: ${m.join(', ')}.`
+      : 'Your toolkit has the special tools this manual names.');
+    note.className = m.length ? 'notice' : 'notice ok';
+    box.append(note);
+  }
   box.append(item('small', `${when(g.asked_at)} · ${g.model}${x.manual?.title ? ' · manual: ' + x.manual.title : ''}`));
   if (s.overview) box.append(item('p', s.overview));
   if (s.matches_car) box.append(item('small', `Manual vs. this car: ${s.matches_car}`));
@@ -503,6 +511,170 @@ el('ask-part').onsubmit = async e => {
   if (active.manual) await repairCall(q);
 };
 loadGarage();
+
+// Your tools: three kits to tick, your own additions per kit, and tools found in a photo.
+let toolkit, toolSave = Promise.resolve();
+const openKits = new Set(['basic']);
+async function loadToolkit() {
+  try {
+    toolkit = await request('GET', '/api/buyer/toolkit');
+    renderToolkit();
+  } catch {
+    el('toolkit').hidden = true;
+  }
+}
+function toolCount(t) {
+  return t.have.length + Object.values(t.custom || {}).reduce((n, l) => n + l.length, 0);
+}
+function check(name, on, change) {
+  const lab = item('label', ''), cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.checked = on;
+  cb.onchange = () => change(cb.checked);
+  lab.append(cb, name);
+  return lab;
+}
+function renderToolkit() {
+  const t = toolkit, n = toolCount(t);
+  el('toolkit-count').textContent = n ? `${n} tool${n === 1 ? '' : 's'} saved` : 'Nothing ticked yet';
+  el('kits').replaceChildren(...t.tiers.map(k => {
+    const mine = t.custom[k.id] || [], ticked = k.tools.filter(x => t.have.includes(x)).length;
+    const box = document.createElement('details');
+    box.className = 'kit';
+    box.open = openKits.has(k.id);
+    box.ontoggle = () => box.open ? openKits.add(k.id) : openKits.delete(k.id);
+    const sum = item('summary', '');
+    sum.append(item('strong', k.title), item('small', `${ticked + mine.length} of ${k.tools.length + mine.length}`));
+    const whole = ticked === k.tools.length;
+    const all = btn(whole ? 'Untick this kit' : 'I have this whole kit', () => {
+      t.have = whole ? t.have.filter(x => !k.tools.includes(x)) : [...new Set([...t.have, ...k.tools])];
+      saveToolkit();
+    });
+    all.className = 'secondary whole';
+    const ul = item('ul', '');
+    for (const name of k.tools) {
+      const li = item('li', '');
+      li.append(check(name, t.have.includes(name), on => {
+        t.have = on ? [...t.have, name] : t.have.filter(x => x !== name);
+        saveToolkit();
+      }));
+      ul.append(li);
+    }
+    for (const name of mine) {
+      const li = item('li', ''), lab = item('label', name);
+      li.className = 'mine';
+      const rm = btn('✕', () => {
+        t.custom[k.id] = mine.filter(x => x !== name);
+        saveToolkit();
+      });
+      rm.setAttribute('aria-label', `Remove ${name}`);
+      rm.title = 'Remove';
+      lab.append(rm);
+      li.append(lab);
+      ul.append(li);
+    }
+    const form = document.createElement('form'), input = document.createElement('input'), add = item('button', 'Add');
+    input.placeholder = 'Add more tools, e.g. brake cleaner spray';
+    input.maxLength = 60;
+    input.setAttribute('aria-label', `Add a tool to ${k.title}`);
+    add.type = 'submit';
+    add.className = 'secondary';
+    form.append(input, add);
+    form.onsubmit = e => {
+      e.preventDefault();
+      const v = input.value.trim();
+      if (v.length >= 2) addTools([{name: v, kit: k.id}]);
+    };
+    box.append(sum, item('p', k.blurb), all, ul, form);
+    return box;
+  }));
+  el('tool-photo').closest('.photo-row').hidden = !t.photo;
+  el('photo-note').textContent = t.photo ? `The photo goes to ${t.photo} once to recognise the tools and is not stored.` : '';
+}
+// Catalogue tools are ticked; others are added to their kit's own list.
+function addTools(list) {
+  const t = toolkit;
+  for (const f of list) {
+    const known = t.tiers.flatMap(k => k.tools).find(x => x.toLowerCase() === f.name.toLowerCase());
+    if (known) {
+      if (!t.have.includes(known)) t.have.push(known);
+    } else {
+      const mine = t.custom[f.kit] ||= [];
+      if (!mine.some(x => x.toLowerCase() === f.name.toLowerCase())) mine.push(f.name);
+    }
+    openKits.add(f.kit);
+  }
+  saveToolkit();
+}
+function saveToolkit() {
+  renderToolkit();
+  const body = {have: toolkit.have, custom: toolkit.custom};
+  toolSave = toolSave.then(async () => {
+    try {
+      toolkit = await request('PUT', '/api/buyer/toolkit', body);
+      renderToolkit();
+      say(el('toolkit-status'), 'Saved. Repair guides will use your toolkit.');
+    } catch (e) {
+      say(el('toolkit-status'), e.message, 'error');
+    }
+  });
+}
+// Phone photos are large: send a JPEG at most 1600 px on its longer side.
+async function shrink(file) {
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * scale);
+    c.height = Math.round(bmp.height * scale);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    return await new Promise(res => c.toBlob(b => res(b || file), 'image/jpeg', 0.85));
+  } catch {
+    return file;
+  }
+}
+el('tool-photo').onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  el('photo-found').hidden = true;
+  say(el('toolkit-status'), `Looking for tools in the photo with ${toolkit.photo}…`, 'busy');
+  try {
+    const blob = await shrink(file);
+    const r = await fetch('/api/buyer/toolkit/photo', {method: 'POST', headers: {'Content-Type': blob.type || 'application/octet-stream'}, body: blob});
+    const s = await r.json().catch(() => ({}));
+    if (!r.ok) throw Error(s.error || 'The photo could not be read. Please try again.');
+    showFound(s.found || []);
+    say(el('toolkit-status'), s.found?.length ? '' : 'No tools recognised in this photo. Try a closer, brighter photo, or add them by name.');
+  } catch (err) {
+    say(el('toolkit-status'), err.message, 'error');
+  }
+};
+function showFound(found) {
+  const box = el('photo-found');
+  if (!found.length) {
+    box.hidden = true;
+    return;
+  }
+  const ul = item('ul', ''), picks = [];
+  for (const f of found) {
+    const li = item('li', ''), kit = toolkit.tiers.find(k => k.id === f.kit);
+    const lab = check(f.name, true, () => {});
+    picks.push([lab.querySelector('input'), f]);
+    lab.append(item('small', `${kit ? kit.title.split(':')[0] : f.kit}${f.known ? '' : ' · new'}`));
+    li.append(lab);
+    ul.append(li);
+  }
+  const add = btn('Add the ticked tools', () => {
+    addTools(picks.filter(([cb]) => cb.checked).map(([, f]) => f));
+    box.hidden = true;
+  });
+  const drop = btn('Discard', () => { box.hidden = true; });
+  drop.className = 'secondary';
+  box.replaceChildren(item('strong', `Found ${found.length} tool${found.length === 1 ? '' : 's'}: untick any that are wrong`), ul, add, drop);
+  box.hidden = false;
+}
+loadToolkit();
 function render(r) {
   el('kind').textContent = r.sample ? 'Illustrative listing' : 'Your listing';
   el('car').textContent = r.title;
