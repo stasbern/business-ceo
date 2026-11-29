@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     io::Read,
     path::Path,
     sync::Arc,
@@ -196,6 +196,12 @@ impl Kb {
     }
     pub fn status(&self) -> Status {
         self.status.lock().unwrap().clone()
+    }
+    /// Vector search runs only once every passage has a vector. With a partial index,
+    /// rank fusion favours embedded passages and buries the rest, so until then search stays BM25.
+    pub fn vectors_ready(&self) -> bool {
+        let s = self.status.lock().unwrap();
+        self.encoder.is_some() && s.chunks > 0 && s.embedded >= s.chunks
     }
     pub fn embedder(&self) -> Option<&str> {
         self.encoder.as_deref().map(Encoder::name)
@@ -471,18 +477,24 @@ impl Kb {
             .first()
             .filter(|m| m[0].as_str() == Some(model.as_str()))
             .and_then(|m| m[1].as_u64());
+        // Read which chunks already have a vector once: a per-batch `NOT IN` subquery
+        // rescans chunk_vec for every chunk and took minutes per batch at ~1,000 rows.
+        let have: HashSet<String> = self
+            .values::<String>("SELECT VALUE record::id(chunk) FROM chunk_vec")
+            .await?
+            .into_iter()
+            .collect();
+        let missing: Vec<ChunkRow> = self
+            .rows::<ChunkRow>(
+                "SELECT record::id(id) AS id, record::id(guide) AS guide, section, heading, line, text FROM chunk",
+                None,
+            )
+            .await?
+            .into_iter()
+            .filter(|c| !have.contains(&c.id))
+            .collect();
         let mut done = 0;
-        loop {
-            let batch: Vec<ChunkRow> = self
-                .rows(
-                    "SELECT record::id(id) AS id, record::id(guide) AS guide, section, heading, line, text
-                     FROM chunk WHERE id NOT IN (SELECT VALUE chunk FROM chunk_vec) LIMIT 32",
-                    None,
-                )
-                .await?;
-            if batch.is_empty() {
-                break;
-            }
+        for batch in missing.chunks(32) {
             let docs: Vec<_> = batch
                 .iter()
                 .map(|c| (format!("{} · {}", c.guide, c.heading), c.text.clone()))
@@ -733,7 +745,7 @@ impl Kb {
         }
         if vectors
             && let Some(encoder) = &self.encoder
-            && self.status().embedded > 0
+            && self.vectors_ready()
         {
             let v = encoder.embed_query(query).await?;
             let near: Vec<String> = self
