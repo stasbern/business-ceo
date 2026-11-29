@@ -10,6 +10,7 @@ mod model_guides;
 mod protocol_tests;
 mod rag;
 mod seller;
+mod web;
 
 use ai::{Agents, connect, setting};
 use anyhow::{Context, Result};
@@ -119,7 +120,7 @@ fn valid_question(input: &Question) -> Result<(), Failure> {
     Ok(())
 }
 fn retrieval(kb: &Kb) -> &'static str {
-    if kb.status().embedded > 0 {
+    if kb.vectors_ready() {
         "BM25 + vector (RRF) over the research knowledge base"
     } else {
         "BM25 over the research knowledge base"
@@ -570,7 +571,15 @@ fn configure_models(check_only: bool) -> Result<(Chat, Option<Encoder>)> {
             url::Url::parse(&url)?.origin().ascii_serialization()
         );
     }
-    let agents = Arc::new(Agents::new(&provider, &name, &mode)?);
+    let web = web::Web::configured();
+    eprintln!(
+        "{}",
+        web.as_ref().map_or(
+            "Parts web search: off (set BRAVE_API_KEY to let the parts agent search the web).",
+            |w| w.describe()
+        )
+    );
+    let agents = Arc::new(Agents::new(&provider, &name, &mode)?.with_web(web));
     let encoder = if let Some(model) = setting("EMBEDDING_MODEL") {
         let endpoint = setting("EMBEDDING_BASE_URL").unwrap_or_else(|| url.clone());
         let emb_key = setting("EMBEDDING_API_KEY")

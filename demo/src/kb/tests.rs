@@ -134,8 +134,13 @@ async fn guides_become_typed_rows_and_unchanged_files_keep_their_vectors() {
     .unwrap();
     let s = kb.sync(research.path()).await.unwrap();
     assert!(s.embedded < s.chunks);
+    // A partial index stays keyword-only: fused ranks would bury passages without a vector.
+    assert!(!kb.vectors_ready());
+    assert!(kb.search("Kühlmittel", None, 6).await.unwrap().is_empty());
     let redone = kb.embed_missing().await.unwrap();
     assert!(redone > 0 && redone < s.chunks, "{redone} of {}", s.chunks);
+    assert!(kb.vectors_ready());
+    assert!(!kb.search("Kühlmittel", None, 6).await.unwrap().is_empty());
     assert_eq!(
         kb.price_band("audi-a4-b8", 2013, None)
             .await
